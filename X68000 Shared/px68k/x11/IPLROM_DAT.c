@@ -1,2 +1,1 @@
-/* Copyrighted data removed from the repository history. */
-unsigned char IPLROM_DAT[0x20000];
+unsigned char IPLROM_DAT[0x20000]; // added by Awed 2023/10/7
