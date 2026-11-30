@@ -3408,16 +3408,16 @@ extension GameScene {
         case 123: return 0x114 // Left (keyboard.c:138)
         
         // ファンクションキー（KeyTable拡張領域）
-        case 122: return 0x163 // F1
-        case 120: return 0x164 // F2
-        case 99: return 0x165  // F3
-        case 118: return 0x166 // F4
-        case 96: return 0x167  // F5
-        case 97: return 0x168  // F6
-        case 98: return 0x169  // F7
-        case 100: return 0x16a // F8
-        case 101: return 0x16b // F9
-        case 109: return 0x16c // F10
+        case 122: return 0x1be // F1
+        case 120: return 0x1bf // F2
+        case 99: return 0x1c0  // F3
+        case 118: return 0x1c1 // F4
+        case 96: return 0x1c2  // F5
+        case 97: return 0x1c3  // F6
+        case 98: return 0x1c4  // F7
+        case 100: return 0x1c5 // F8
+        case 101: return 0x1c6 // F9
+        case 109: return 0x1c7 // F10
                 
         default:
             return 0 // マッピングなし（文字キーは上位で処理）
