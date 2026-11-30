@@ -14,6 +14,8 @@
 	BYTE	SRAMFILE[] = "SRAM.DAT";
 
 static int s_scsi_board_overlay = 0;
+static int s_boot_device_override = -1;	// next read of $ED0018; -1 = SRAM[]
+#define SRAM_BOOT_DEVICE_ADDR 0x18
 
 // $ED006F: 'V' = SCSI 設定有効, $ED0070: bit0-2 本体SCSI ID / bit3 外付けSCSI
 #define SRAM_SCSI_VALID_ADDR 0x6f
@@ -93,9 +95,20 @@ void SRAM_SetSCSIBoardOverlay(int enable)
 	s_scsi_board_overlay = enable ? 1 : 0;
 }
 
-static BYTE SRAM_ApplySCSIBoardOverlay(DWORD adr, BYTE val)
+void SRAM_SetBootDeviceOverride(int value)
+{
+	s_boot_device_override = value;
+}
+
+static BYTE SRAM_ApplyOverlays(DWORD adr, BYTE val)
 {
 	// adr is the byte-swapped SRAM[] index
+	if (s_boot_device_override >= 0 && (adr ^ 1) == SRAM_BOOT_DEVICE_ADDR) {
+		// The IPL ROM reads it once per boot: later reads (SWITCH.X) see SRAM[].
+		BYTE boot = (BYTE)s_boot_device_override;
+		s_boot_device_override = -1;
+		return boot;
+	}
 	if (!s_scsi_board_overlay) {
 		return val;
 	}
@@ -234,7 +247,7 @@ BYTE FASTCALL SRAM_Read(DWORD adr)
 	adr &= 0xffff;
 	adr ^= 1;
 	if (adr<0x4000)
-		val = SRAM_ApplySCSIBoardOverlay(adr, SRAM[adr]);
+		val = SRAM_ApplyOverlays(adr, SRAM[adr]);
 	else
 		val = 0xff;
 

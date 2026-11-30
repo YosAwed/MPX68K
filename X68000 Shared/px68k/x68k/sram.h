@@ -37,6 +37,13 @@ void SRAM_SetMemorySize(DWORD memorySize);
 // override never leaks into SRAM.DAT or the SASI-mode SRAM snapshot.
 void SRAM_SetSCSIBoardOverlay(int enable);
 
+// The next read of the boot device byte ($ED0018) returns value instead of
+// SRAM[], so the IPL ROM boots where the emulator needs while SRAM[] keeps
+// the BOOT setting SWITCH.X stored (SRAM.DAT is saved from SRAM[]). The IPL
+// ROM reads it once per boot; later reads see SRAM[]. -1 cancels it (a SCSI
+// boot is taken over before the IPL ROM reads it).
+void SRAM_SetBootDeviceOverride(int value);
+
 BYTE FASTCALL SRAM_Read(DWORD adr);
 void FASTCALL SRAM_Write(DWORD adr, BYTE data);
 

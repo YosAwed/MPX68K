@@ -42,5 +42,24 @@ int main(void)
     SRAM_SetSCSIBoardOverlay(0);
     assert(rd(0x70) == 0x05);
     printf("PASS: overlay off restores real view\n");
+
+    /* A SCSI boot makes the IPL ROM see HDD boot ($ED0018 = $80) without
+     * replacing the BOOT setting SWITCH.X stored, so SRAM.DAT keeps it. */
+    SRAM_Write(0xed0018, 0x90);
+    SRAM_Write(0xed0019, 0x70);
+    SRAM_SetBootDeviceOverride(0x80);
+    assert(SRAM[0x18 ^ 1] == 0x90);
+    assert(rd(0x18) == 0x80 && rd(0x19) == 0x70);
+    printf("PASS: boot override reports HDD boot without touching SRAM[]\n");
+
+    /* The IPL ROM reads it once per boot; SWITCH.X then sees the stored one. */
+    assert(rd(0x18) == 0x90);
+    printf("PASS: boot override covers only the next read\n");
+
+    /* A reset that cancels it before the IPL ROM reads leaves SRAM[] visible. */
+    SRAM_SetBootDeviceOverride(0x00);
+    SRAM_SetBootDeviceOverride(-1);
+    assert(rd(0x18) == 0x90);
+    printf("PASS: cancelled boot override reports the stored BOOT setting\n");
     return 0;
 }
