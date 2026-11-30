@@ -2699,7 +2699,8 @@ void SCSI_CommitDeferredBoot(void)
 	// FORMAT.X / SWITCH.X / HDID.X require $ED006F='V' and $ED0070 bit3
 	// (external SCSI) in addition to the $EA0044 "SCSIEX" signature.
 	SRAM_SetSCSIBoardOverlay(1);
-	// The IPL ROM is done with the boot device: SWITCH.X shows the stored one.
+	// The intercept fires before the IPL ROM reads $ED0018: end the override
+	// here so SWITCH.X shows the stored BOOT setting.
 	SRAM_SetBootDeviceOverride(-1);
 	C68k_Set_PC(&C68K, s_scsi_deferred_boot_addr);
 	cpu_setOPbase24(s_scsi_deferred_boot_addr);

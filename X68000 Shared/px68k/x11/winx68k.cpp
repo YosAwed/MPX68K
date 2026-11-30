@@ -664,7 +664,7 @@ WinX68k_Reset(void)
 		// external board; SCSI_Init() cleared the overlay for the IPL ROM.
 		SRAM_SetSCSIBoardOverlay(1);
 		// The IPL ROM sees this boot device; SRAM[] keeps the SWITCH.X BOOT
-		// setting, which SRAM.DAT is saved from. SCSI_InjectBoot() ends it.
+		// setting, which SRAM.DAT is saved from.
 		if (SCSI_IsBlankImageMounted()) {
 			// Unformatted image: standard boot order so the IPL ROM boots a
 			// Human68k floppy, from which FORMAT.X can initialise the disk.
@@ -742,7 +742,8 @@ WinX68k_Reset(void)
 			}
 			memcpy(SRAM, s_sram_sasi, 0x4000);
 			if ((SRAM[0x18 ^ 1] == 0x80) && !WinX68k_SASIImageHasBootSector()) {
-				SRAM[0x18 ^ 1] = 0x00;
+				// Only the IPL ROM's read: SRAM[] keeps the SWITCH.X BOOT setting.
+				SRAM_SetBootDeviceOverride(0x00);
 				X68000_AppendSCSILog("SASI boot bypass: image has no boot sector, falling back from HDD boot");
 			}
 		} else {

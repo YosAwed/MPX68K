@@ -48,17 +48,18 @@ int main(void)
     SRAM_Write(0xed0018, 0x90);
     SRAM_Write(0xed0019, 0x70);
     SRAM_SetBootDeviceOverride(0x80);
-    assert(rd(0x18) == 0x80 && rd(0x19) == 0x70);
     assert(SRAM[0x18 ^ 1] == 0x90);
+    assert(rd(0x18) == 0x80 && rd(0x19) == 0x70);
     printf("PASS: boot override reports HDD boot without touching SRAM[]\n");
 
-    /* SWITCH.X run during the boot override still stores the new setting. */
-    SRAM_Write(0xed0018, 0x00);
-    assert(SRAM[0x18 ^ 1] == 0x00 && rd(0x18) == 0x80);
-    printf("PASS: writes during boot override reach SRAM[]\n");
+    /* The IPL ROM reads it once per boot; SWITCH.X then sees the stored one. */
+    assert(rd(0x18) == 0x90);
+    printf("PASS: boot override covers only the next read\n");
 
+    /* A reset that cancels it before the IPL ROM reads leaves SRAM[] visible. */
+    SRAM_SetBootDeviceOverride(0x00);
     SRAM_SetBootDeviceOverride(-1);
-    assert(rd(0x18) == 0x00);
-    printf("PASS: boot override off reports the stored BOOT setting\n");
+    assert(rd(0x18) == 0x90);
+    printf("PASS: cancelled boot override reports the stored BOOT setting\n");
     return 0;
 }
