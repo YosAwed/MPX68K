@@ -663,13 +663,15 @@ WinX68k_Reset(void)
 		// Human68k tools (FORMAT.X etc.) need the SRAM SCSI settings for the
 		// external board; SCSI_Init() cleared the overlay for the IPL ROM.
 		SRAM_SetSCSIBoardOverlay(1);
+		// The IPL ROM sees this boot device; SRAM[] keeps the SWITCH.X BOOT
+		// setting, which SRAM.DAT is saved from. SCSI_InjectBoot() ends it.
 		if (SCSI_IsBlankImageMounted()) {
 			// Unformatted image: standard boot order so the IPL ROM boots a
 			// Human68k floppy, from which FORMAT.X can initialise the disk.
-			SRAM[0x18 ^ 1] = 0x00;
+			SRAM_SetBootDeviceOverride(0x00);
 			X68000_AppendSCSILog("IPL-ROM-FIRST: blank SCSI image, standard boot (SRAM=$00)");
 		} else {
-			SRAM[0x18 ^ 1] = 0x80;
+			SRAM_SetBootDeviceOverride(0x80);
 			X68000_AppendSCSILog("IPL-ROM-FIRST: SCSI boot, SRAM=$80");
 		}
 	} else {
@@ -1683,7 +1685,7 @@ void X68000_SetStorageBusMode(int mode)
 		}
 		WinX68k_RestoreSASI_SRAM();
 	}
-	// Note: SRAM boot device ($ED0018) is set by WinX68k_Reset for SCSI mode.
+	// Note: WinX68k_Reset overrides the boot device ($ED0018) the IPL ROM sees in SCSI mode.
 	// For SASI/FDD, we don't modify SRAM to respect user's SWITCH.X setting.
 }
 
