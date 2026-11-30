@@ -47,7 +47,17 @@ for index, code in {0x40: 0x1b, 0x32: 0x03, 0x37: 0x08, 0x36: 0x07,
                     0x5c: 0x0e, 0x5f: 0x34, 0x1cb: 0x5b, 0x1cc: 0x72, 0x1cd: 0x73, 0x1ce: 0x62, 0x1cf: 0x3f,
                     0x1d0: 0x5a, 0x1d1: 0x5c, 0x1d2: 0x52}.items():
     assert values[index] == code, (index, values[index], code)
-print('X68000 key table mappings passed')
+
+# Check the Swift F1-F10 mapping against the C table: each Mac key code must
+# resolve to the X68000 function-key scan code (F1 = 0x63 ... F10 = 0x6c),
+# not to an NC entry. (The old indices 0x163-0x16c were all NC except
+# 0x16b, which is BREAK, so F1-F10 never reached the guest.)
+fkey_map = {int(num): int(idx, 0) for _, idx, num in re.findall(
+    r'case (\d+): return (0x[0-9a-fA-F]+)\s+// F(\d+)', scene)}
+assert sorted(fkey_map) == list(range(1, 11)), sorted(fkey_map)
+for num, index in fkey_map.items():
+    assert values[index] == 0x62 + num, (num, index, values[index])
+print('X68000 function key mappings passed')
 
 # Exercise actual key-down/key-up code with fake events and a recording core.
 start = scene.index('    private func usSymbolMapping(')
