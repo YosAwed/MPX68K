@@ -1398,6 +1398,7 @@ void SCSI_Init(void)
 	// The external-SCSI SRAM view is only for the OS session that booted from
 	// the synthetic ROM; the IPL ROM of the next boot must see real SRAM.
 	SRAM_SetSCSIBoardOverlay(0);
+	SRAM_SetBootDeviceOverride(-1);
 	if (SCSI_HasExternalROM()) {
 		p6logd("SCSI_Init: SCSIEXROM.DAT detected, will activate after kernel boot\n");
 	}
@@ -2698,6 +2699,9 @@ void SCSI_CommitDeferredBoot(void)
 	// FORMAT.X / SWITCH.X / HDID.X require $ED006F='V' and $ED0070 bit3
 	// (external SCSI) in addition to the $EA0044 "SCSIEX" signature.
 	SRAM_SetSCSIBoardOverlay(1);
+	// The intercept fires before the IPL ROM reads $ED0018: end the override
+	// here so SWITCH.X shows the stored BOOT setting.
+	SRAM_SetBootDeviceOverride(-1);
 	C68k_Set_PC(&C68K, s_scsi_deferred_boot_addr);
 	cpu_setOPbase24(s_scsi_deferred_boot_addr);
 
