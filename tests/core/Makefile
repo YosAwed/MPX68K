@@ -13,7 +13,7 @@ CFLAGS += -Wall -g $(SAN) \
 
 # Test binaries are phony so edits to the (space-containing) core source
 # paths always trigger a rebuild; the builds are cheap.
-.PHONY: all run clean test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_ops test_fuk test_c68k_singlestep singlestep
+.PHONY: all run clean test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_ops test_fuk test_keyboard_scancode test_c68k_singlestep singlestep
 
 all: run
 
@@ -26,7 +26,7 @@ test_crtc_timing:
 		"$(PX68K)/x68k/sysport.c" -lm
 
 test_mfp_hsync:
-	$(CC) $(CFLAGS) -o $@ test_mfp_hsync.c "$(PX68K)/x68k/mfp.c"
+	$(CC) $(CFLAGS) -o $@ test_mfp_hsync.c "$(PX68K)/x68k/mfp.c" "$(PX68K)/x11/keyboard.c"
 
 test_gvram_sp:
 	$(CC) $(CFLAGS) -o $@ test_gvram_sp.c "$(PX68K)/x68k/gvram.c"
@@ -65,6 +65,9 @@ test_scc_rs232c:
 test_fuk:
 	$(CC) $(CFLAGS) -o $@ test_fuk.c "$(PX68K)/x68k/fuk.c"
 
+test_keyboard_scancode:
+	$(CC) $(CFLAGS) -o $@ test_keyboard_scancode.c "$(PX68K)/x11/keyboard.c"
+
 # The 68000 core, built the way the app builds it.
 test_c68k_buserr:
 	$(CC) $(CFLAGS) -w -DC68K_NO_JUMP_TABLE -DHAVE_C68K -o $@ test_c68k_buserr.c \
@@ -86,7 +89,7 @@ test_c68k_singlestep:
 singlestep: test_c68k_singlestep
 	./test_c68k_singlestep "$(SST)"/*.json.gz
 
-run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_ops test_fuk
+run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_ops test_fuk test_keyboard_scancode
 	./test_disk_d88
 	./test_crtc_timing
 	./test_mfp_hsync
@@ -103,6 +106,7 @@ run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp tes
 	./test_c68k_buserr
 	./test_c68k_ops
 	./test_fuk
+	./test_keyboard_scancode
 
 clean:
-	rm -f test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_ops test_fuk test_c68k_singlestep _test_image.d88
+	rm -f test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_ops test_fuk test_keyboard_scancode test_c68k_singlestep _test_image.d88

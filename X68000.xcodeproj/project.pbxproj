@@ -92,6 +92,7 @@
 		53C0A1062E50050000AAA001 /* SuperimposeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C0A1052E50050000AAA001 /* SuperimposeManager.swift */; };
 		AA000001300000000000AA01 /* MonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000002300000000000AA01 /* MonitorView.swift */; };
 		AA000003300000000000AA01 /* MonitorWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000004300000000000AA01 /* MonitorWindowController.swift */; };
+		AA000003400000000000AA01 /* SoftwareKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000004400000000000AA01 /* SoftwareKeyboard.swift */; };
 		B3CFCB3297CDB60B3CF637D2 /* SC55Synthesizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE8CD27A179700D7990E7DD5 /* SC55Synthesizer.swift */; };
 		539045C9E96A0C04EF9B0815 /* mcu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 51F5475CE1B3A7C745247693 /* mcu.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
 		ED92843DEF8A287E5FD660E9 /* mcu_interrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 93E63580A029C28D0ECC6794 /* mcu_interrupt.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
@@ -283,6 +284,7 @@
 		53C0A1052E50050000AAA001 /* SuperimposeManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = SuperimposeManager.swift; sourceTree = "<group>"; };
 		AA000002300000000000AA01 /* MonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorView.swift; sourceTree = "<group>"; };
 		AA000004300000000000AA01 /* MonitorWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorWindowController.swift; sourceTree = "<group>"; };
+		AA000004400000000000AA01 /* SoftwareKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoftwareKeyboard.swift; sourceTree = "<group>"; };
 		FE8CD27A179700D7990E7DD5 /* SC55Synthesizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SC55/SC55Synthesizer.swift"; sourceTree = "<group>"; };
 		51F5475CE1B3A7C745247693 /* mcu.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "SC55/core/mcu.cpp"; sourceTree = "<group>"; };
 		93E63580A029C28D0ECC6794 /* mcu_interrupt.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "SC55/core/mcu_interrupt.cpp"; sourceTree = "<group>"; };
@@ -390,6 +392,7 @@
 				535D07B12E685E1D00CF5265 /* AppDelegate.swift */,
 				AA000002300000000000AA01 /* MonitorView.swift */,
 				AA000004300000000000AA01 /* MonitorWindowController.swift */,
+				AA000004400000000000AA01 /* SoftwareKeyboard.swift */,
 				07F863C2242F93EA00CBB224 /* Main.storyboard */,
 				07F863C5242F93EA00CBB224 /* Info.plist */,
 			);
@@ -716,6 +719,7 @@
 				535D07B22E685E1D00CF5265 /* AppDelegate.swift in Sources */,
 				AA000001300000000000AA01 /* MonitorView.swift in Sources */,
 				AA000003300000000000AA01 /* MonitorWindowController.swift in Sources */,
+				AA000003400000000000AA01 /* SoftwareKeyboard.swift in Sources */,
 				07F4C7592430A73C002CF5CA /* AudioStream.swift in Sources */,
 				07F4C7462430667D002CF5CA /* bg.c in Sources */,
 				07F4C7442430667D002CF5CA /* sysport.c in Sources */,
@@ -917,7 +921,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 951;
+				CURRENT_PROJECT_VERSION = 952;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -971,7 +975,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 951;
+				CURRENT_PROJECT_VERSION = 952;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = DQR9HH7KUY;
 				ENABLE_APP_SANDBOX = YES;

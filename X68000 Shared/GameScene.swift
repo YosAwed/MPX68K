@@ -3119,6 +3119,11 @@ extension GameScene {
     
     
     override func keyDown(with event: NSEvent) {
+        // AppKit can consume a shortcut's key-up. Never latch its key in
+        // the guest, and release any host keys held before the shortcut.
+        if event.modifierFlags.contains(.command) {
+            releaseHostKeyboard()
+        }
         // print("🔍 key press: keyCode=\(event.keyCode) characters='\(event.characters ?? "nil")' shift=\(event.modifierFlags.contains(.shift))")
         
         // F1 key mode switching disabled - F1 now available for X68000 use
@@ -3131,6 +3136,8 @@ extension GameScene {
             }
             return
         }
+
+        guard !event.modifierFlags.contains(.command) else { return }
 
         // Explicit remapping takes precedence over the default F12 capture shortcut.
         if event.keyCode == 111,
@@ -3165,6 +3172,23 @@ extension GameScene {
         }
     }
     
+    func releaseHostKeyboard() {
+        X68000_Key_ReleaseHostKeys()
+        isShiftKeyPressed = false
+        mappedPressedKeys.removeAll()
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            releaseHostKeyboard()
+        } else if !event.modifierFlags.contains(.shift) && isShiftKeyPressed,
+                  !mappedPressedKeys.values.contains(where: { $0.shift }) {
+            // SHIFT release has no keyUp event of its own. A held US-layout
+            // symbol that needs the guest SHIFT keeps it until its key-up.
+            setGuestShift(false)
+        }
+    }
+
     private func handleX68KeyboardInput(_ event: NSEvent, isKeyDown: Bool) {
         if handleMappedKeyboardInput(event, isKeyDown: isKeyDown) { return }
         // シフトキーの状態をチェックして、状態変化があれば送信

@@ -1361,6 +1361,18 @@ void X68000_Key_Down( unsigned int vkcode ) {
 void X68000_Key_Up( unsigned int vkcode ) {
     Keyboard_KeyUp(vkcode);
 }
+void X68000_Key_SendScanCode( unsigned int scancode, int down ) {
+    if (scancode < 0x80) Keyboard_SendScanCode((BYTE)scancode, down);
+}
+void X68000_Key_ReleaseHostKeys(void) {
+    Keyboard_ReleaseHostKeys();
+}
+unsigned int X68000_Key_GetLEDState(void) {
+    return Keyboard_GetLEDState();
+}
+int X68000_Key_IsScanCodePressed( unsigned int scancode ) {
+    return scancode < 0x80 ? Keyboard_IsScanCodePressed((BYTE)scancode) : 0;
+}
 const int X68000_GetScreenWidth()
 {
     return TextDotX;
