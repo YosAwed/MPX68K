@@ -9,6 +9,7 @@
 
 /* keyboard.c reaches these only from Keyboard_Int. */
 BYTE LastKey;
+BYTE MFP[24];                                /* only IERA/IMRA are read */
 static int mfp_irqs;
 void MFP_Int(int irq) { (void)irq; mfp_irqs++; }
 
@@ -157,11 +158,20 @@ int main(void)
     Keyboard_SendScanCode(0x72, 0);
     assert(pop() == 0xf2);
 
-    /* "Hold OPT.1 and reset": the make code goes out at once and repeats
-     * while the guest keeps up, then a single break ends the hold. */
+    /* "Hold OPT.1 and reset": nothing goes out until the guest enables
+     * the receive interrupt (a code sent earlier would never be taken and
+     * would block every later key). Then the make code repeats while the
+     * guest keeps up, and a single break ends the hold. */
     Keyboard_ResetKeys();
+    MFP[MFP_IERA] = 0;
+    MFP[MFP_IMRA] = 0;
     Keyboard_HoldKeyAfterReset(0x72, 100);
-    assert(Keyboard_IsScanCodePressed(0x72));
+    assert(Keyboard_IsScanCodePressed(0x72));    /* shown held meanwhile */
+    for (int i = 0; i < 300; i++) Keyboard_Int();
+    assert(KeyBufRP == KeyBufWP);
+    assert(!KeyIntFlag);
+    MFP[MFP_IERA] = 0x10;
+    MFP[MFP_IMRA] = 0x10;
     {
         int makes = 0, breaks = 0;
         for (int i = 0; i < 120; i++) {
@@ -180,11 +190,22 @@ int main(void)
 
     /* A second reset cancels a hold in progress without a break. */
     Keyboard_HoldKeyAfterReset(0x72, 100);
-    (void)pop();
+    Keyboard_Int();
+    KeyIntFlag = 0;
     Keyboard_ResetKeys();
     for (int i = 0; i < 120; i++) Keyboard_Int();
     assert(KeyBufRP == KeyBufWP);
     assert(!Keyboard_IsScanCodePressed(0x72));
+
+    /* A guest that never enables the interrupt gets nothing, and the
+     * hold is dropped after the wait limit. */
+    Keyboard_ResetKeys();
+    MFP[MFP_IERA] = 0;
+    Keyboard_HoldKeyAfterReset(0x72, 100);
+    for (int i = 0; i < 4 * 60 * 10 + 10; i++) Keyboard_Int();
+    assert(KeyBufRP == KeyBufWP);
+    assert(!Keyboard_IsScanCodePressed(0x72));
+    MFP[MFP_IERA] = 0x10;
 
     /* The panel still holding OPT.1 when the hold ends keeps it down. */
     Keyboard_ResetKeys();

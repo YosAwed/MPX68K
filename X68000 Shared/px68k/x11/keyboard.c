@@ -47,12 +47,19 @@ static BYTE SoftwareKeyPressed[0x80];
 static atomic_uchar KeyboardLEDs;
 // Bumped by Keyboard_ResetKeys so the UI can drop keys it thinks are held.
 static atomic_uint KeyResetCount;
-// A key held through a reset ("hold OPT.1 and reset"): its make code is
-// repeated, like the keyboard's typematic repeat, until the IPL has its
-// keyboard interrupt running, then released. Counted in Keyboard_Int calls.
+// A key held through a reset ("hold OPT.1 and reset"). Nothing is sent
+// until the guest enables the MFP receive-buffer-full interrupt (the IPL's
+// keyboard handler): a make code delivered before that is never taken, and
+// would leave KeyIntFlag set so no later key got through either. Then the
+// make code repeats, like the keyboard's typematic repeat, for
+// ResetHoldTicks, and a single break ends the hold. Counted in
+// Keyboard_Int calls (about four per frame).
 static BYTE ResetHoldCode;
-static int ResetHoldTicks;
+static int ResetHoldWait;	// ticks left to wait for the interrupt
+static int ResetHoldTicks;	// ticks left to hold once delivering
 #define RESET_HOLD_REPEAT 16	// ticks between repeated make codes (~4 frames)
+#define RESET_HOLD_MAX_WAIT (4 * 60 * 10)	// give up after ~10 s
+#define MFP_INT_KEY_RX 0x10	// IERA/IMRA bit of MFP_Int(3), receive buffer full
 
 struct keyboard_key kbd_key[] = {
 #include "keytbl.inc"
@@ -464,6 +471,7 @@ void Keyboard_ResetKeys(void)
 	ZeroMemory(HostKeyPressed, sizeof(HostKeyPressed));
 	ZeroMemory(SoftwareKeyPressed, sizeof(SoftwareKeyPressed));
 	ResetHoldCode = 0;
+	ResetHoldWait = 0;
 	ResetHoldTicks = 0;
 	atomic_fetch_add(&KeyResetCount, 1);
 }
@@ -476,14 +484,29 @@ void Keyboard_HoldKeyAfterReset(BYTE code, int ticks)
 		return;
 	}
 	ResetHoldCode = code;
+	ResetHoldWait = RESET_HOLD_MAX_WAIT;
 	ResetHoldTicks = ticks;
-	send_keycode(code, P6K_DOWN);
+	KeyPressed[code] = 1;	// show it held; the make code goes out later
 }
 
 static void Keyboard_ResetHoldTick(void)
 {
 	BYTE code = ResetHoldCode;
 
+	if (ResetHoldWait) {
+		if ((MFP[MFP_IERA] & MFP_INT_KEY_RX) && (MFP[MFP_IMRA] & MFP_INT_KEY_RX)) {
+			ResetHoldWait = 0;
+			send_keycode(code, P6K_DOWN);
+		} else if (--ResetHoldWait == 0) {
+			// The guest never enabled the interrupt: drop the hold quietly.
+			ResetHoldCode = 0;
+			ResetHoldTicks = 0;
+			if (!HostKeyPressed[code] && !SoftwareKeyPressed[code]) {
+				KeyPressed[code] = 0;
+			}
+		}
+		return;
+	}
 	if (!ResetHoldTicks) {
 		return;
 	}
@@ -492,7 +515,7 @@ static void Keyboard_ResetHoldTick(void)
 		if (!HostKeyPressed[code] && !SoftwareKeyPressed[code]) {
 			send_keycode(code, P6K_UP);
 		}
-	} else if (ResetHoldTicks % RESET_HOLD_REPEAT == 0 && KeyBufRP == KeyBufWP) {
+	} else if (ResetHoldTicks % RESET_HOLD_REPEAT == 0 && KeyBufRP == KeyBufWP && !KeyIntFlag) {
 		send_keycode(code, P6K_DOWN);	// typematic-style repeat
 	}
 }
