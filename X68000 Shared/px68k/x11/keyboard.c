@@ -45,6 +45,8 @@ static BYTE HostKeyPressed[0x80];
 static BYTE SoftwareKeyPressed[0x80];
 // Active-high snapshot for the UI; wire commands use active-low LED bits.
 static atomic_uchar KeyboardLEDs;
+// Bumped by Keyboard_ResetKeys so the UI can drop keys it thinks are held.
+static atomic_uint KeyResetCount;
 
 struct keyboard_key kbd_key[] = {
 #include "keytbl.inc"
@@ -441,6 +443,26 @@ void Keyboard_ReceiveCommand(BYTE command)
 	if (command & 0x80) {
 		atomic_store(&KeyboardLEDs, (BYTE)(~command & 0x7f));
 	}
+}
+
+// Machine reset: the guest starts over with no keys held, so forget every
+// held key (host and software keyboard) without sending break codes, and
+// drop codes still queued from before the reset. The LEDs keep their state
+// until the guest sends a new LED command, as the real keyboard does.
+void Keyboard_ResetKeys(void)
+{
+	KeyBufWP = 0;
+	KeyBufRP = 0;
+	KeyIntFlag = 0;
+	ZeroMemory(KeyPressed, sizeof(KeyPressed));
+	ZeroMemory(HostKeyPressed, sizeof(HostKeyPressed));
+	ZeroMemory(SoftwareKeyPressed, sizeof(SoftwareKeyPressed));
+	atomic_fetch_add(&KeyResetCount, 1);
+}
+
+unsigned int Keyboard_GetResetCount(void)
+{
+	return atomic_load(&KeyResetCount);
 }
 
 BYTE Keyboard_GetLEDState(void)

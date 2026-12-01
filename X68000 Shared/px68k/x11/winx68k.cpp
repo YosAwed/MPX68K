@@ -594,6 +594,7 @@ WinX68k_Reset(void)
     CRTC_Init();
     DMA_Init();
     MFP_Init();
+    Keyboard_ResetKeys();
     FDC_Init();
     FDD_Reset();
     FUK_Reset();
@@ -1366,6 +1367,9 @@ void X68000_Key_SendScanCode( unsigned int scancode, int down ) {
 }
 void X68000_Key_ReleaseHostKeys(void) {
     Keyboard_ReleaseHostKeys();
+}
+unsigned int X68000_Key_GetResetCount(void) {
+    return Keyboard_GetResetCount();
 }
 unsigned int X68000_Key_GetLEDState(void) {
     return Keyboard_GetLEDState();
