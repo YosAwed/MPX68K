@@ -1188,6 +1188,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
 
         windowMenu.addItem(NSMenuItem.separator())
 
+        let softwareKeyboardItem = NSMenuItem(
+            title: "Software Keyboard",
+            action: #selector(toggleSoftwareKeyboard(_:)),
+            keyEquivalent: "k"
+        )
+        softwareKeyboardItem.keyEquivalentModifierMask = [.command, .option]
+        softwareKeyboardItem.target = self
+        windowMenu.addItem(softwareKeyboardItem)
+
+        windowMenu.addItem(NSMenuItem.separator())
+
         let bringAllToFrontItem = NSMenuItem(title: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         windowMenu.addItem(bringAllToFrontItem)
 
@@ -1322,6 +1333,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             monitorWindowController = MonitorWindowController()
         }
         monitorWindowController?.show()
+    }
+
+    // MARK: - Software Keyboard
+
+    private var softwareKeyboardWindowController: SoftwareKeyboardWindowController?
+
+    @objc func toggleSoftwareKeyboard(_ sender: Any? = nil) {
+        if let controller = softwareKeyboardWindowController, controller.isVisible {
+            controller.hide()
+            return
+        }
+        if softwareKeyboardWindowController == nil {
+            softwareKeyboardWindowController = SoftwareKeyboardWindowController()
+        }
+        softwareKeyboardWindowController?.show()
     }
 
     // Debug toggle handlers removed
@@ -3323,6 +3349,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     
     // MARK: - Menu Validation
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleSoftwareKeyboard(_:)) {
+            menuItem.state = softwareKeyboardWindowController?.isVisible == true ? .on : .off
+            return true
+        }
         if menuItem.action == #selector(floppyUkunStatus(_:)) {
             menuItem.title = FUK_IsActive() != 0 ? "Status: Connected" : "Status: Not connected"
             return false

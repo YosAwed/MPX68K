@@ -36,6 +36,11 @@ BYTE	KeyBuf[KeyBufSize];
 BYTE	KeyEnable = 1;
 BYTE	KeyIntFlag = 0;
 
+// Make/break state of each X68000 scan code as last sent to the guest.
+// The software keyboard reads it to light up keys pressed on the host
+// keyboard as well as its own.
+static BYTE KeyPressed[0x80];
+
 struct keyboard_key kbd_key[] = {
 #include "keytbl.inc"
 };
@@ -52,6 +57,7 @@ Keyboard_Init(void)
 	ZeroMemory(KeyBuf, KeyBufSize);
 	KeyEnable = 1;
 	KeyIntFlag = 0;
+	ZeroMemory(KeyPressed, sizeof(KeyPressed));
 }
 
 // ----------------------------------
@@ -341,6 +347,10 @@ void send_keycode(BYTE code, int flag)
 {
 	BYTE newwp;
 
+	if (code != NC && code < 0x80) {
+		KeyPressed[code] = (flag == P6K_UP) ? 0 : 1;
+	}
+
 	if (code != NC) {
 		newwp = ((KeyBufWP + 1) & (KeyBufSize - 1));
 		if (newwp != KeyBufRP) {
@@ -415,6 +425,28 @@ Keyboard_Int(void)
 	} else if (!KeyIntFlag) {
 		LastKey = 0;
 	}
+}
+
+
+// ----------------------------------
+//	Raw scan code input (software keyboard)
+// ----------------------------------
+void
+Keyboard_SendScanCode(BYTE code, int down)
+{
+	if (code == NC || code >= 0x80) {
+		return;
+	}
+	send_keycode(code, down ? P6K_DOWN : P6K_UP);
+}
+
+int
+Keyboard_IsScanCodePressed(BYTE code)
+{
+	if (code >= 0x80) {
+		return 0;
+	}
+	return KeyPressed[code];
 }
 
 

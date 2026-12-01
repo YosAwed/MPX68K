@@ -13,6 +13,7 @@ test_sram_memsize
 test_sram_scsi
 test_sysport
 test_fuk
+test_keyboard_scancode
 *.dSYM/
 _test_image.d88
 test_c68k_ops
