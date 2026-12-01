@@ -271,6 +271,7 @@ fclose(fp);
 			MFP[reg] = data;
 			break;
 		case MFP_UDR:
+			Keyboard_ReceiveCommand(data);
 			break;
 		default:
 			MFP[reg] = data;

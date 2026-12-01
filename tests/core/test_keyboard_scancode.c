@@ -1,0 +1,139 @@
+/* Raw scan code input for the software keyboard, and the make/break state
+ * it reads to light up keys (both its own and the host keyboard's).
+ */
+#include <assert.h>
+#include <stdio.h>
+#include "common.h"
+#include "keyboard.h"
+#include "mfp.h"
+
+/* keyboard.c reaches these only from Keyboard_Int. */
+BYTE LastKey;
+static int mfp_irqs;
+void MFP_Int(int irq) { (void)irq; mfp_irqs++; }
+
+static BYTE pop(void)
+{
+    BYTE v;
+    assert(KeyBufRP != KeyBufWP);
+    v = KeyBuf[KeyBufRP];
+    KeyBufRP = (KeyBufRP + 1) & (KeyBufSize - 1);
+    return v;
+}
+
+int main(void)
+{
+    Keyboard_Init();
+
+    /* Make and break codes go into the buffer as-is (break = bit 7). */
+    Keyboard_SendScanCode(0x70, 1);          /* SHIFT down */
+    assert(Keyboard_IsScanCodePressed(0x70));
+    Keyboard_SendScanCode(0x1e, 1);          /* A down */
+    Keyboard_SendScanCode(0x1e, 0);          /* A up */
+    Keyboard_SendScanCode(0x70, 0);          /* SHIFT up */
+    assert(!Keyboard_IsScanCodePressed(0x70));
+    assert(!Keyboard_IsScanCodePressed(0x1e));
+    assert(pop() == 0x70);
+    assert(pop() == 0x1e);
+    assert(pop() == 0x9e);
+    assert(pop() == 0xf0);
+    assert(KeyBufRP == KeyBufWP);
+
+    /* Codes outside 0x01-0x7f are dropped and never reported pressed. */
+    Keyboard_SendScanCode(0x00, 1);
+    Keyboard_SendScanCode(0x80, 1);
+    Keyboard_SendScanCode(0xff, 1);
+    assert(KeyBufRP == KeyBufWP);
+    assert(!Keyboard_IsScanCodePressed(0x00));
+    assert(!Keyboard_IsScanCodePressed(0x80));
+    assert(!Keyboard_IsScanCodePressed(0xff));
+
+    /* Host keys go through KeyTable and update the same state:
+     * index 'a' (0x61) is scan code 0x1e, 0x1e1 is the left SHIFT. */
+    Keyboard_KeyDown('a');
+    assert(Keyboard_IsScanCodePressed(0x1e));
+    Keyboard_KeyUp('a');
+    assert(!Keyboard_IsScanCodePressed(0x1e));
+    Keyboard_KeyDown(0x1e1);
+    assert(Keyboard_IsScanCodePressed(0x70));
+    assert(pop() == 0x1e);
+    assert(pop() == 0x9e);
+    assert(pop() == 0x70);
+
+    /* The state follows what was sent even when the buffer is full. */
+    for (int i = 0; i < KeyBufSize; i++)
+        Keyboard_SendScanCode(0x35, i & 1 ? 0 : 1);
+    Keyboard_SendScanCode(0x01, 1);
+    assert(Keyboard_IsScanCodePressed(0x01));
+
+    /* Keyboard_Init clears it (keyboard initialization). */
+    Keyboard_Init();
+    assert(!Keyboard_IsScanCodePressed(0x01));
+    assert(!Keyboard_IsScanCodePressed(0x70));
+    assert(KeyBufRP == KeyBufWP);
+
+    /* The interrupt path still delivers what the software keyboard sent. */
+    Keyboard_SendScanCode(0x02, 1);
+    Keyboard_Int();
+    assert(LastKey == 0x02);
+    assert(mfp_irqs == 1);
+
+    /* A physical key release must not cancel a software modifier lock. */
+    Keyboard_Init();
+    Keyboard_SendScanCode(0x70, 1);
+    Keyboard_KeyDown(0x1e1);
+    Keyboard_KeyUp(0x1e1);
+    assert(Keyboard_IsScanCodePressed(0x70));
+    assert(pop() == 0x70);
+    assert(KeyBufRP == KeyBufWP);
+    Keyboard_SendScanCode(0x70, 0);
+    assert(pop() == 0xf0);
+    assert(!Keyboard_IsScanCodePressed(0x70));
+
+    /* Nor may software key-up release a physical key that is still down. */
+    Keyboard_KeyDown(0x1e1);
+    Keyboard_SendScanCode(0x70, 1);
+    Keyboard_SendScanCode(0x70, 0);
+    assert(Keyboard_IsScanCodePressed(0x70));
+    assert(pop() == 0x70);
+    assert(KeyBufRP == KeyBufWP);
+    Keyboard_KeyUp(0x1e1);
+    assert(pop() == 0xf0);
+
+    /* Releasing shortcut/focus leftovers only affects the host source. */
+    Keyboard_SendScanCode(0x71, 1);
+    Keyboard_KeyDown('f');
+    Keyboard_KeyDown('k');
+    Keyboard_KeyDown(0x1e3); /* Physical CTRL overlaps software CTRL. */
+    Keyboard_ReceiveCommand(0xf6);
+    assert(pop() == 0x71);
+    assert(pop() == 0x21);
+    assert(pop() == 0x25);
+    Keyboard_ReleaseHostKeys();
+    assert(pop() == 0xa1);
+    assert(pop() == 0xa5);
+    assert(!Keyboard_IsScanCodePressed(0x21));
+    assert(!Keyboard_IsScanCodePressed(0x25));
+    assert(Keyboard_IsScanCodePressed(0x71));
+    assert(Keyboard_GetLEDState() == 0x09);
+    Keyboard_ReleaseHostKeys();
+    Keyboard_KeyUp('f');
+    Keyboard_KeyUp('k');
+    assert(KeyBufRP == KeyBufWP);
+    Keyboard_SendScanCode(0x71, 0);
+    assert(pop() == 0xf1);
+
+    /* Host repeat is retained and out-of-range table indices are ignored. */
+    Keyboard_KeyDown('a');
+    Keyboard_KeyDown('a');
+    Keyboard_KeyUp('a');
+    assert(pop() == 0x1e);
+    assert(pop() == 0x1e);
+    assert(pop() == 0x9e);
+    Keyboard_KeyDown(0x200);
+    Keyboard_KeyUp(0x200);
+    assert(KeyBufRP == KeyBufWP);
+
+    printf("test_keyboard_scancode: OK\n");
+    return 0;
+}
