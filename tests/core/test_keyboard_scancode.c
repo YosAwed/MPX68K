@@ -134,6 +134,29 @@ int main(void)
     Keyboard_KeyUp(0x200);
     assert(KeyBufRP == KeyBufWP);
 
+    /* Machine reset forgets held keys from both sources without sending
+     * breaks, drops queued codes, keeps the LEDs and bumps the counter. */
+    Keyboard_Init();
+    Keyboard_ReceiveCommand(0xf6);           /* Kana and CAPS on */
+    Keyboard_SendScanCode(0x72, 1);          /* OPT.1 locked in the panel */
+    Keyboard_KeyDown('a');                   /* A held on the host */
+    {
+        unsigned int before = Keyboard_GetResetCount();
+        Keyboard_ResetKeys();
+        assert(Keyboard_GetResetCount() == before + 1);
+    }
+    assert(KeyBufRP == KeyBufWP);
+    assert(!Keyboard_IsScanCodePressed(0x72));
+    assert(!Keyboard_IsScanCodePressed(0x1e));
+    assert(Keyboard_GetLEDState() == 0x09);
+    Keyboard_KeyUp('a');                     /* the guest never saw A: no break */
+    Keyboard_SendScanCode(0x72, 0);          /* nor OPT.1 */
+    assert(KeyBufRP == KeyBufWP);
+    Keyboard_SendScanCode(0x72, 1);          /* a new press works as usual */
+    assert(pop() == 0x72);
+    Keyboard_SendScanCode(0x72, 0);
+    assert(pop() == 0xf2);
+
     printf("test_keyboard_scancode: OK\n");
     return 0;
 }

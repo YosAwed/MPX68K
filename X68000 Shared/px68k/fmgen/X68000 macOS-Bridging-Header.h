@@ -39,6 +39,8 @@ void X68000_Key_SendScanCode( unsigned int scancode, int down );
 int X68000_Key_IsScanCodePressed( unsigned int scancode );
 void X68000_Key_ReleaseHostKeys(void);
 unsigned int X68000_Key_GetLEDState(void);
+// Changes whenever a machine reset drops all held keys.
+unsigned int X68000_Key_GetResetCount(void);
 const int X68000_GetScreenWidth();
 const int X68000_GetScreenHeight();
 
