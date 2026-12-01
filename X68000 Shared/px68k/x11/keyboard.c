@@ -47,6 +47,12 @@ static BYTE SoftwareKeyPressed[0x80];
 static atomic_uchar KeyboardLEDs;
 // Bumped by Keyboard_ResetKeys so the UI can drop keys it thinks are held.
 static atomic_uint KeyResetCount;
+// A key held through a reset ("hold OPT.1 and reset"): its make code is
+// repeated, like the keyboard's typematic repeat, until the IPL has its
+// keyboard interrupt running, then released. Counted in Keyboard_Int calls.
+static BYTE ResetHoldCode;
+static int ResetHoldTicks;
+#define RESET_HOLD_REPEAT 16	// ticks between repeated make codes (~4 frames)
 
 struct keyboard_key kbd_key[] = {
 #include "keytbl.inc"
@@ -457,7 +463,38 @@ void Keyboard_ResetKeys(void)
 	ZeroMemory(KeyPressed, sizeof(KeyPressed));
 	ZeroMemory(HostKeyPressed, sizeof(HostKeyPressed));
 	ZeroMemory(SoftwareKeyPressed, sizeof(SoftwareKeyPressed));
+	ResetHoldCode = 0;
+	ResetHoldTicks = 0;
 	atomic_fetch_add(&KeyResetCount, 1);
+}
+
+// Hold a key as if it were kept down through the reset that just happened.
+// Call right after the machine reset. ticks counts Keyboard_Int calls.
+void Keyboard_HoldKeyAfterReset(BYTE code, int ticks)
+{
+	if (code == NC || code >= 0x80 || ticks <= 0) {
+		return;
+	}
+	ResetHoldCode = code;
+	ResetHoldTicks = ticks;
+	send_keycode(code, P6K_DOWN);
+}
+
+static void Keyboard_ResetHoldTick(void)
+{
+	BYTE code = ResetHoldCode;
+
+	if (!ResetHoldTicks) {
+		return;
+	}
+	if (--ResetHoldTicks == 0) {
+		ResetHoldCode = 0;
+		if (!HostKeyPressed[code] && !SoftwareKeyPressed[code]) {
+			send_keycode(code, P6K_UP);
+		}
+	} else if (ResetHoldTicks % RESET_HOLD_REPEAT == 0 && KeyBufRP == KeyBufWP) {
+		send_keycode(code, P6K_DOWN);	// typematic-style repeat
+	}
 }
 
 unsigned int Keyboard_GetResetCount(void)
@@ -478,6 +515,7 @@ BYTE Keyboard_GetLEDState(void)
 void
 Keyboard_Int(void)
 {
+	Keyboard_ResetHoldTick();
 	if (KeyBufRP != KeyBufWP) {
 //		printf("KeyBufRP:%d, KeyBufWP:%d\n", KeyBufRP, KeyBufWP);
 		if (!KeyIntFlag) {

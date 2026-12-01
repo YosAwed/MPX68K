@@ -35,6 +35,8 @@ void Keyboard_ReceiveCommand(BYTE command);
 void Keyboard_ResetKeys(void);
 // Increments on every Keyboard_ResetKeys call.
 unsigned int Keyboard_GetResetCount(void);
+// After a reset, hold a key for ticks Keyboard_Int calls, repeating its make code.
+void Keyboard_HoldKeyAfterReset(BYTE code, int ticks);
 // Active-high LED bits: Kana, Roman, Code, CAPS, INS, Hiragana, Zenkaku.
 BYTE Keyboard_GetLEDState(void);
 void Keyboard_Int(void);

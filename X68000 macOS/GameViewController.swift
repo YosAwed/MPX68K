@@ -1337,6 +1337,12 @@ class GameViewController: NSViewController {
         gameScene?.resetSystem()
     }
 
+    /// Hold OPT.1 and reset: the IPL ignores the boot device in SRAM and
+    /// boots with the standard order (floppy first).
+    @IBAction func resetSystemHoldingOPT1(_ sender: Any) {
+        gameScene?.resetSystem(holding: 0x72)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         
