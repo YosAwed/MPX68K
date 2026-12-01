@@ -26,7 +26,7 @@ test_crtc_timing:
 		"$(PX68K)/x68k/sysport.c" -lm
 
 test_mfp_hsync:
-	$(CC) $(CFLAGS) -o $@ test_mfp_hsync.c "$(PX68K)/x68k/mfp.c"
+	$(CC) $(CFLAGS) -o $@ test_mfp_hsync.c "$(PX68K)/x68k/mfp.c" "$(PX68K)/x11/keyboard.c"
 
 test_gvram_sp:
 	$(CC) $(CFLAGS) -o $@ test_gvram_sp.c "$(PX68K)/x68k/gvram.c"

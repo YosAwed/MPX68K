@@ -1340,6 +1340,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     private var softwareKeyboardWindowController: SoftwareKeyboardWindowController?
 
     @objc func toggleSoftwareKeyboard(_ sender: Any? = nil) {
+        // The menu/shortcut may have swallowed a host key-up event.
+        gameViewController?.gameScene?.releaseHostKeyboard()
         if let controller = softwareKeyboardWindowController, controller.isVisible {
             controller.hide()
             return
@@ -2268,6 +2270,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     }
     
     func applicationWillResignActive(_ notification: Notification) {
+        gameViewController?.gameScene?.releaseHostKeyboard()
         // debugLog("AppDelegate.applicationWillResignActive - saving data", category: .x68mac)
         gameViewController?.saveSRAM()
     }

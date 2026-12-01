@@ -1421,6 +1421,10 @@ class GameViewController: NSViewController {
         // Forward keyboard events to the game scene
         gameScene?.keyUp(with: event)
     }
+
+    override func flagsChanged(with event: NSEvent) {
+        gameScene?.flagsChanged(with: event)
+    }
     
     @objc private func screenRotationChanged(_ notification: Notification) {
         guard let rotation = notification.object as? GameScene.ScreenRotation else { return }
@@ -1506,6 +1510,9 @@ class GameViewController: NSViewController {
 
 // MARK: - Window Delegate Support
 extension GameViewController: NSWindowDelegate {
+    func windowDidResignKey(_ notification: Notification) {
+        gameScene?.releaseHostKeyboard()
+    }
     
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         infoLog("Window is about to close - saving all data", category: .ui)
