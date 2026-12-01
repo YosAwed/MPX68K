@@ -6,8 +6,11 @@
 //  Clicks send raw X68000 scan codes, and keys light up while the guest
 //  sees them held, whether they came from here or the host keyboard.
 //
-//  Modifiers (SHIFT, CTRL, OPT.1, OPT.2): one click holds the key for the
+//  Modifiers (SHIFT, CTRL): one click holds the key for the
 //  next key press, a double click locks it until it is clicked again.
+//  OPT.1 and OPT.2 are held while the mouse is down. A short click releases
+//  them once the double-click window has passed, so a double click can lock
+//  them without the guest seeing a release in between; click again to unlock.
 //
 
 import Cocoa
@@ -21,7 +24,17 @@ struct SoftwareKey: Identifiable {
     let code: UInt8
     let rect: CGRect
 
-    var isModifier: Bool { SoftwareKeyboardModel.modifierCodes.contains(code) }
+    var isModifier: Bool {
+        SoftwareKeyboardModel.modifierCodes.contains(code) || isOption
+    }
+
+    var isOption: Bool { SoftwareKeyboardModel.optionCodes.contains(code) }
+
+    /// The seven LED keys occupy consecutive scan codes, in wire bit order.
+    var ledMask: UInt8? {
+        guard (0x5a...0x60).contains(code) else { return nil }
+        return UInt8(1) << (code - 0x5a)
+    }
 }
 
 enum SoftwareKeyboardLayout {
@@ -170,15 +183,28 @@ final class SoftwareKeyboardModel: ObservableObject {
         case locked    // held until clicked again
     }
 
-    /// SHIFT, CTRL, OPT.1, OPT.2
-    static let modifierCodes: Set<UInt8> = [0x70, 0x71, 0x72, 0x73]
+    /// Only SHIFT and CTRL use sticky modifiers in the software keyboard.
+    static let modifierCodes: Set<UInt8> = [0x70, 0x71]
+    static let optionCodes: Set<UInt8> = [0x72, 0x73]
 
     /// Scan codes the guest currently sees held (any source).
     @Published private(set) var litCodes: Set<UInt8> = []
+    /// Mode indicators commanded by the guest, independent of held keys.
+    @Published private(set) var ledState: UInt8 = 0
     @Published private(set) var modifierStates: [UInt8: ModifierState] = [:]
 
     private var heldCode: UInt8?
+    private var heldSince = Date.distantPast
     private var lastModifierClick: [UInt8: Date] = [:]
+    /// OPT key released by a click whose double-click window is still open:
+    /// it stays down in the guest until the window closes.
+    private var pendingOptionRelease: (code: UInt8, work: DispatchWorkItem)?
+
+    /// Double-click window for OPT locking, capped so a click never holds
+    /// the key much longer than a quick tap would.
+    private static var optionDoubleClickWindow: TimeInterval {
+        min(NSEvent.doubleClickInterval, 0.5)
+    }
     private var pollTimer: Timer?
 
     func start() {
@@ -204,6 +230,22 @@ final class SoftwareKeyboardModel: ObservableObject {
     }
 
     func press(_ code: UInt8) {
+        if let pending = pendingOptionRelease {
+            pending.work.cancel()
+            pendingOptionRelease = nil
+            if pending.code == code {
+                // Second click of a double click: the key is still down in
+                // the guest, so just keep it there.
+                modifierStates[code] = .locked
+                return
+            }
+            send(pending.code, down: false)
+        }
+        if Self.optionCodes.contains(code), state(of: code) == .locked {
+            send(code, down: false)
+            modifierStates[code] = .off
+            return
+        }
         if Self.modifierCodes.contains(code) {
             clickModifier(code)
             return
@@ -212,17 +254,37 @@ final class SoftwareKeyboardModel: ObservableObject {
             send(held, down: false)
         }
         heldCode = code
+        heldSince = Date()
         send(code, down: true)
     }
 
     func release(_ code: UInt8) {
         guard !Self.modifierCodes.contains(code), heldCode == code else { return }
-        send(code, down: false)
         heldCode = nil
+        // Only a short click can be the first half of a double click; a key
+        // held longer than the window is released at mouse-up as usual.
+        if Self.optionCodes.contains(code),
+           Date().timeIntervalSince(heldSince) < Self.optionDoubleClickWindow {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.pendingOptionRelease?.code == code else { return }
+                self.pendingOptionRelease = nil
+                self.send(code, down: false)
+            }
+            pendingOptionRelease = (code, work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.optionDoubleClickWindow,
+                                          execute: work)
+        } else {
+            send(code, down: false)
+        }
         releaseOneShotModifiers()
     }
 
     func releaseAll() {
+        if let pending = pendingOptionRelease {
+            pending.work.cancel()
+            pendingOptionRelease = nil
+            send(pending.code, down: false)
+        }
         if let held = heldCode {
             send(held, down: false)
             heldCode = nil
@@ -268,6 +330,10 @@ final class SoftwareKeyboardModel: ObservableObject {
     }
 
     private func refreshLitKeys() {
+        let leds = UInt8(X68000_Key_GetLEDState() & 0x7f)
+        if leds != ledState {
+            ledState = leds
+        }
         var lit = Set<UInt8>()
         for code in SoftwareKeyboardLayout.scanCodes
         where X68000_Key_IsScanCodePressed(UInt32(code)) != 0 {
@@ -300,6 +366,7 @@ struct SoftwareKeyboardView: View {
                     SoftwareKeyCap(key: key,
                                    scale: scale,
                                    isLit: model.litCodes.contains(key.code),
+                                   isLEDOn: key.ledMask.map { model.ledState & $0 != 0 } ?? false,
                                    modifierState: model.state(of: key.code),
                                    onPress: { model.press(key.code) },
                                    onRelease: { model.release(key.code) })
@@ -319,11 +386,17 @@ private struct SoftwareKeyCap: View {
     let key: SoftwareKey
     let scale: CGFloat
     let isLit: Bool
+    let isLEDOn: Bool
     let modifierState: SoftwareKeyboardModel.ModifierState
     let onPress: () -> Void
     let onRelease: () -> Void
 
     @State private var isTracking = false
+
+    private var ledColor: Color {
+        // Hiragana and Zenkaku have green LEDs; the other five are red.
+        key.code == 0x5f || key.code == 0x60 ? .green : .red
+    }
 
     private var fillColor: Color {
         if key.isModifier && modifierState == .locked { return .orange }
@@ -343,8 +416,21 @@ private struct SoftwareKeyCap: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .minimumScaleFactor(0.4)
+                .padding(.top, key.ledMask != nil ? 6 * scale : 0)
                 .padding(1.5 * scale)
         }
+        .overlay(alignment: .top) {
+            if key.ledMask != nil {
+                Capsule()
+                    .fill(isLEDOn ? ledColor : Color(white: 0.10))
+                    .frame(width: 10 * scale, height: 3 * scale)
+                    .padding(.top, 3 * scale)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(key.label.isEmpty ? "Space" : key.label)
+        .accessibilityValue(key.ledMask != nil ? (isLEDOn ? "LED on" : "LED off") : (isLit ? "Pressed" : "Released"))
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -359,7 +445,8 @@ private struct SoftwareKeyCap: View {
                     onRelease()
                 }
         )
-        .help(key.isModifier ? "Click: hold for the next key / Double-click: lock" : "")
+        .help(key.isOption ? "Click or hold: press / Double-click: lock / Click locked key: unlock" :
+              (key.isModifier ? "Click: hold for the next key / Double-click: lock" : ""))
     }
 }
 

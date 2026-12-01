@@ -29,6 +29,7 @@
 #include "keyboard.h"
 #include "mfp.h"
 #include "windraw.h"
+#include <stdatomic.h>
 
 BYTE	KeyBufWP;
 BYTE	KeyBufRP;
@@ -40,6 +41,10 @@ BYTE	KeyIntFlag = 0;
 // The software keyboard reads it to light up keys pressed on the host
 // keyboard as well as its own.
 static BYTE KeyPressed[0x80];
+static BYTE HostKeyPressed[0x80];
+static BYTE SoftwareKeyPressed[0x80];
+// Active-high snapshot for the UI; wire commands use active-low LED bits.
+static atomic_uchar KeyboardLEDs;
 
 struct keyboard_key kbd_key[] = {
 #include "keytbl.inc"
@@ -58,6 +63,9 @@ Keyboard_Init(void)
 	KeyEnable = 1;
 	KeyIntFlag = 0;
 	ZeroMemory(KeyPressed, sizeof(KeyPressed));
+	ZeroMemory(HostKeyPressed, sizeof(HostKeyPressed));
+	ZeroMemory(SoftwareKeyPressed, sizeof(SoftwareKeyPressed));
+	atomic_store(&KeyboardLEDs, 0);
 }
 
 // ----------------------------------
@@ -381,14 +389,18 @@ Keyboard_KeyDown(DWORD wp)
 	BYTE code;
 
     code = get_x68k_keycode(wp);
-	if (code < 0) {
+	if (code == NC || code >= 0x80) {
 		return;
 	}
 
 //	printf("Keyboard_KeyDown: ");
 //	printf("wp=0x%x, code=0x%x\n", wp, code);
 
-	send_keycode(code, P6K_DOWN);
+	// Keep host auto-repeat, but do not make a key already held by the panel.
+	if (HostKeyPressed[code] || !SoftwareKeyPressed[code]) {
+		send_keycode(code, P6K_DOWN);
+	}
+	HostKeyPressed[code] = 1;
 
 }
 
@@ -400,10 +412,40 @@ Keyboard_KeyUp(DWORD wp)
 {
 	BYTE code;
 	code = get_x68k_keycode(wp);
-	if (code < 0) {
+	if (code == NC || code >= 0x80 || !HostKeyPressed[code]) {
 		return;
 	}
-	send_keycode(code, P6K_UP);
+	HostKeyPressed[code] = 0;
+	if (!SoftwareKeyPressed[code]) {
+		send_keycode(code, P6K_UP);
+	}
+}
+
+void Keyboard_ReleaseHostKeys(void)
+{
+	for (int code = 1; code < 0x80; code++) {
+		if (HostKeyPressed[code]) {
+			HostKeyPressed[code] = 0;
+			if (!SoftwareKeyPressed[code]) {
+				send_keycode((BYTE)code, P6K_UP);
+			}
+		}
+	}
+}
+
+void Keyboard_ReceiveCommand(BYTE command)
+{
+	// Bit 7 selects LED control; bits 0..6 are 0=on, 1=off:
+	// Kana, Roman, Code, CAPS, INS, Hiragana, Zenkaku.
+	// https://github.com/tmk/tmk_keyboard/wiki/Sharp-Keyboard#led-control
+	if (command & 0x80) {
+		atomic_store(&KeyboardLEDs, (BYTE)(~command & 0x7f));
+	}
+}
+
+BYTE Keyboard_GetLEDState(void)
+{
+	return atomic_load(&KeyboardLEDs);
 }
 
 // ----------------------------------
@@ -437,7 +479,14 @@ Keyboard_SendScanCode(BYTE code, int down)
 	if (code == NC || code >= 0x80) {
 		return;
 	}
-	send_keycode(code, down ? P6K_DOWN : P6K_UP);
+	BYTE pressed = down ? 1 : 0;
+	if (SoftwareKeyPressed[code] == pressed) {
+		return;
+	}
+	SoftwareKeyPressed[code] = pressed;
+	if (!HostKeyPressed[code]) {
+		send_keycode(code, down ? P6K_DOWN : P6K_UP);
+	}
 }
 
 int

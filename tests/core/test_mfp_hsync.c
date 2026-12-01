@@ -20,10 +20,6 @@ int HSYNC_CLK = 1000;
 int hclk_line = 0;
 
 BYTE traceflag = 0;
-BYTE KeyBuf[KeyBufSize];
-BYTE KeyBufWP = 0;
-BYTE KeyBufRP = 0;
-BYTE KeyIntFlag = 0;
 
 void Error(const char *message) { (void)message; }
 void IRQH_IRQCallBack(BYTE irq) { (void)irq; }
@@ -75,6 +71,41 @@ static void test_rsr_buffer_full(void)
     CHECK(rsr_buffer_full() == 1, "RSR BF: set while a byte waits, with more queued");
 }
 
+static void test_keyboard_led_commands(void)
+{
+    Keyboard_Init();
+    CHECK(Keyboard_GetLEDState() == 0, "keyboard LEDs start off");
+    int patterns_match = 1;
+    for (int mask = 0; mask < 128; mask++) {
+        MFP_Write(0xe8802f, (BYTE)(0x80 | (~mask & 0x7f)));
+        if (Keyboard_GetLEDState() != mask) patterns_match = 0;
+    }
+    CHECK(patterns_match, "UDR: all 128 guest LED patterns decode active-low bits");
+
+    MFP_Write(0xe8802f, 0xf6); /* Kana and CAPS on. */
+    MFP_Write(0xe8802f, 0xf6); /* A state assignment, never a local toggle. */
+    CHECK(Keyboard_GetLEDState() == 0x09, "repeated LED commands preserve the pattern");
+    for (int command = 0; command < 128; command++) {
+        MFP_Write(0xe8802f, (BYTE)command);
+    }
+    CHECK(Keyboard_GetLEDState() == 0x09, "non-LED commands preserve LEDs");
+    Keyboard_SendScanCode(0x5a, 1);
+    Keyboard_SendScanCode(0x5a, 0);
+    CHECK(Keyboard_GetLEDState() == 0x09, "key make/break does not toggle guest LEDs");
+    CHECK(!Keyboard_IsScanCodePressed(0x5a), "Kana LED can stay on after key release");
+
+    Keyboard_Int();
+    CHECK(MFP_Read(0xe8802f) == 0x5a, "LED commands do not replace incoming scan codes");
+    Keyboard_Int();
+    CHECK(MFP_Read(0xe8802f) == 0xda, "Kana break is delivered normally");
+    CHECK(KeyBufRP == KeyBufWP, "LED commands never enter the input queue");
+    MFP_Write(0xe8802f, 0xff);
+    CHECK(Keyboard_GetLEDState() == 0, "guest command switches all LEDs off");
+    MFP_Write(0xe8802f, 0x80);
+    Keyboard_Init();
+    CHECK(Keyboard_GetLEDState() == 0, "keyboard initialization clears LEDs");
+}
+
 int main(void)
 {
     MFP_Init();
@@ -93,6 +124,7 @@ int main(void)
     CHECK(hsync_level_at(999) == 0, "GPIP7 stays low through front porch");
 
     test_rsr_buffer_full();
+    test_keyboard_led_commands();
 
     if (failures != 0) {
         printf("%d test(s) failed\n", failures);

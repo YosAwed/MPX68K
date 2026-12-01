@@ -29,6 +29,10 @@ extern int kbd_x, kbd_y, kbd_w, kbd_h;
 void Keyboard_Init(void);
 void Keyboard_KeyDown(DWORD vkcode);
 void Keyboard_KeyUp(DWORD vkcode);
+void Keyboard_ReleaseHostKeys(void);
+void Keyboard_ReceiveCommand(BYTE command);
+// Active-high LED bits: Kana, Roman, Code, CAPS, INS, Hiragana, Zenkaku.
+BYTE Keyboard_GetLEDState(void);
 void Keyboard_Int(void);
 void send_keycode(BYTE code, int flag);
 // Send a raw X68000 scan code (0x01-0x7f), bypassing KeyTable.

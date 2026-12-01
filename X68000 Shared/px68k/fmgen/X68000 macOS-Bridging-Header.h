@@ -37,6 +37,8 @@ void X68000_Key_Up( unsigned int vkcode );
 // state covers every key sent to the guest, host keyboard included.
 void X68000_Key_SendScanCode( unsigned int scancode, int down );
 int X68000_Key_IsScanCodePressed( unsigned int scancode );
+void X68000_Key_ReleaseHostKeys(void);
+unsigned int X68000_Key_GetLEDState(void);
 const int X68000_GetScreenWidth();
 const int X68000_GetScreenHeight();
 

@@ -66,7 +66,7 @@ int main(void)
     Keyboard_SendScanCode(0x01, 1);
     assert(Keyboard_IsScanCodePressed(0x01));
 
-    /* Keyboard_Init clears it (machine reset). */
+    /* Keyboard_Init clears it (keyboard initialization). */
     Keyboard_Init();
     assert(!Keyboard_IsScanCodePressed(0x01));
     assert(!Keyboard_IsScanCodePressed(0x70));
@@ -77,6 +77,62 @@ int main(void)
     Keyboard_Int();
     assert(LastKey == 0x02);
     assert(mfp_irqs == 1);
+
+    /* A physical key release must not cancel a software modifier lock. */
+    Keyboard_Init();
+    Keyboard_SendScanCode(0x70, 1);
+    Keyboard_KeyDown(0x1e1);
+    Keyboard_KeyUp(0x1e1);
+    assert(Keyboard_IsScanCodePressed(0x70));
+    assert(pop() == 0x70);
+    assert(KeyBufRP == KeyBufWP);
+    Keyboard_SendScanCode(0x70, 0);
+    assert(pop() == 0xf0);
+    assert(!Keyboard_IsScanCodePressed(0x70));
+
+    /* Nor may software key-up release a physical key that is still down. */
+    Keyboard_KeyDown(0x1e1);
+    Keyboard_SendScanCode(0x70, 1);
+    Keyboard_SendScanCode(0x70, 0);
+    assert(Keyboard_IsScanCodePressed(0x70));
+    assert(pop() == 0x70);
+    assert(KeyBufRP == KeyBufWP);
+    Keyboard_KeyUp(0x1e1);
+    assert(pop() == 0xf0);
+
+    /* Releasing shortcut/focus leftovers only affects the host source. */
+    Keyboard_SendScanCode(0x71, 1);
+    Keyboard_KeyDown('f');
+    Keyboard_KeyDown('k');
+    Keyboard_KeyDown(0x1e3); /* Physical CTRL overlaps software CTRL. */
+    Keyboard_ReceiveCommand(0xf6);
+    assert(pop() == 0x71);
+    assert(pop() == 0x21);
+    assert(pop() == 0x25);
+    Keyboard_ReleaseHostKeys();
+    assert(pop() == 0xa1);
+    assert(pop() == 0xa5);
+    assert(!Keyboard_IsScanCodePressed(0x21));
+    assert(!Keyboard_IsScanCodePressed(0x25));
+    assert(Keyboard_IsScanCodePressed(0x71));
+    assert(Keyboard_GetLEDState() == 0x09);
+    Keyboard_ReleaseHostKeys();
+    Keyboard_KeyUp('f');
+    Keyboard_KeyUp('k');
+    assert(KeyBufRP == KeyBufWP);
+    Keyboard_SendScanCode(0x71, 0);
+    assert(pop() == 0xf1);
+
+    /* Host repeat is retained and out-of-range table indices are ignored. */
+    Keyboard_KeyDown('a');
+    Keyboard_KeyDown('a');
+    Keyboard_KeyUp('a');
+    assert(pop() == 0x1e);
+    assert(pop() == 0x1e);
+    assert(pop() == 0x9e);
+    Keyboard_KeyDown(0x200);
+    Keyboard_KeyUp(0x200);
+    assert(KeyBufRP == KeyBufWP);
 
     printf("test_keyboard_scancode: OK\n");
     return 0;
