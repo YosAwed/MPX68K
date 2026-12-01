@@ -666,13 +666,19 @@ class GameScene: SKScene {
     }
     
     // MARK: - System Management
-    func resetSystem() {
+    /// - Parameter heldScanCode: an X68000 key to hold through the reset,
+    ///   e.g. 0x72 (OPT.1) to boot with the standard device order.
+    func resetSystem(holding heldScanCode: UInt8? = nil) {
         clearGuestPowerOff()
         midiController.resetInternalSC55()
         infoLog("GameScene.resetSystem() called - performing manual reset", category: .emulation)
         // Persist SRAM before reset so SWITCH changes survive disk swaps/resets.
         fileSystem?.saveSRAM()
-        X68000_Reset()
+        if let code = heldScanCode {
+            X68000_ResetHoldingKey(UInt32(code))
+        } else {
+            X68000_Reset()
+        }
         infoLog("System reset completed", category: .emulation)
     }
 

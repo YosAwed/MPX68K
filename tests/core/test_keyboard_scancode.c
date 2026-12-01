@@ -157,6 +157,43 @@ int main(void)
     Keyboard_SendScanCode(0x72, 0);
     assert(pop() == 0xf2);
 
+    /* "Hold OPT.1 and reset": the make code goes out at once and repeats
+     * while the guest keeps up, then a single break ends the hold. */
+    Keyboard_ResetKeys();
+    Keyboard_HoldKeyAfterReset(0x72, 100);
+    assert(Keyboard_IsScanCodePressed(0x72));
+    {
+        int makes = 0, breaks = 0;
+        for (int i = 0; i < 120; i++) {
+            Keyboard_Int();
+            if (KeyIntFlag) {                /* the guest reads UDR */
+                if (LastKey == 0x72) makes++;
+                if (LastKey == 0xf2) breaks++;
+                KeyIntFlag = 0;
+            }
+        }
+        assert(makes > 1);
+        assert(breaks == 1);
+    }
+    assert(!Keyboard_IsScanCodePressed(0x72));
+    assert(KeyBufRP == KeyBufWP);
+
+    /* A second reset cancels a hold in progress without a break. */
+    Keyboard_HoldKeyAfterReset(0x72, 100);
+    (void)pop();
+    Keyboard_ResetKeys();
+    for (int i = 0; i < 120; i++) Keyboard_Int();
+    assert(KeyBufRP == KeyBufWP);
+    assert(!Keyboard_IsScanCodePressed(0x72));
+
+    /* The panel still holding OPT.1 when the hold ends keeps it down. */
+    Keyboard_ResetKeys();
+    KeyIntFlag = 0;
+    Keyboard_HoldKeyAfterReset(0x72, 3);
+    Keyboard_SendScanCode(0x72, 1);
+    for (int i = 0; i < 5; i++) { Keyboard_Int(); KeyIntFlag = 0; }
+    assert(Keyboard_IsScanCodePressed(0x72));
+
     printf("test_keyboard_scancode: OK\n");
     return 0;
 }

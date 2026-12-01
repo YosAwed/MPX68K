@@ -1368,6 +1368,13 @@ void X68000_Key_SendScanCode( unsigned int scancode, int down ) {
 void X68000_Key_ReleaseHostKeys(void) {
     Keyboard_ReleaseHostKeys();
 }
+// Reset with a key held down, e.g. OPT.1 to boot with the standard device
+// order instead of the one in SRAM. Keyboard_Int runs about four times a
+// frame, so the key is held for roughly three seconds of emulated time.
+void X68000_ResetHoldingKey( unsigned int scancode ) {
+    WinX68k_Reset();
+    if (scancode < 0x80) Keyboard_HoldKeyAfterReset((BYTE)scancode, 4 * 60 * 3);
+}
 unsigned int X68000_Key_GetResetCount(void) {
     return Keyboard_GetResetCount();
 }
