@@ -33,6 +33,10 @@ const int X68000_IsFrameDirty(void);
 void X68000_AudioCallBack(void* buffer, const unsigned int sample);
 void X68000_Key_Down( unsigned int vkcode );
 void X68000_Key_Up( unsigned int vkcode );
+// Raw X68000 scan codes (0x01-0x7f) for the software keyboard. The pressed
+// state covers every key sent to the guest, host keyboard included.
+void X68000_Key_SendScanCode( unsigned int scancode, int down );
+int X68000_Key_IsScanCodePressed( unsigned int scancode );
 const int X68000_GetScreenWidth();
 const int X68000_GetScreenHeight();
 

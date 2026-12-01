@@ -31,6 +31,10 @@ void Keyboard_KeyDown(DWORD vkcode);
 void Keyboard_KeyUp(DWORD vkcode);
 void Keyboard_Int(void);
 void send_keycode(BYTE code, int flag);
+// Send a raw X68000 scan code (0x01-0x7f), bypassing KeyTable.
+void Keyboard_SendScanCode(BYTE code, int down);
+// 1 while the last code sent for this scan code was a make (key down).
+int Keyboard_IsScanCodePressed(BYTE code);
 int Keyboard_get_key_ptr(int x, int y);
 void Keyboard_skbd(void);
 int Keyboard_IsSwKeyboard(void);
