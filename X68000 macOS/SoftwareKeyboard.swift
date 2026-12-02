@@ -206,6 +206,7 @@ final class SoftwareKeyboardModel: ObservableObject {
         min(NSEvent.doubleClickInterval, 0.5)
     }
     private var pollTimer: Timer?
+    private var lastResetCount = X68000_Key_GetResetCount()
 
     func start() {
         guard pollTimer == nil else { return }
@@ -220,9 +221,30 @@ final class SoftwareKeyboardModel: ObservableObject {
     /// Stops polling and releases everything this keyboard is holding,
     /// so closing the window never leaves a key stuck down in the guest.
     func stop() {
+        pause()
+        releaseAll()
+    }
+
+    /// Stops polling without touching any key (the panel is hidden).
+    func pause() {
         pollTimer?.invalidate()
         pollTimer = nil
-        releaseAll()
+    }
+
+    /// Releases the key held by the mouse, including an OPT key waiting
+    /// out its double-click window, but keeps SHIFT/CTRL/OPT locks and
+    /// one-shot modifiers. Used when the app loses focus mid-click, where
+    /// the click's mouse-up may never arrive.
+    func releaseHeld() {
+        if let pending = pendingOptionRelease {
+            pending.work.cancel()
+            pendingOptionRelease = nil
+            send(pending.code, down: false)
+        }
+        if let held = heldCode {
+            heldCode = nil
+            send(held, down: false)
+        }
     }
 
     func state(of code: UInt8) -> ModifierState {
@@ -330,6 +352,18 @@ final class SoftwareKeyboardModel: ObservableObject {
     }
 
     private func refreshLitKeys() {
+        let resetCount = X68000_Key_GetResetCount()
+        if resetCount != lastResetCount {
+            // The machine was reset and the core forgot every held key;
+            // forget ours too (no breaks to send), so the panel and the
+            // guest agree that nothing is held.
+            lastResetCount = resetCount
+            pendingOptionRelease?.work.cancel()
+            pendingOptionRelease = nil
+            heldCode = nil
+            modifierStates.removeAll()
+            lastModifierClick.removeAll()
+        }
         let leds = UInt8(X68000_Key_GetLEDState() & 0x7f)
         if leds != ledState {
             ledState = leds
@@ -356,8 +390,9 @@ struct SoftwareKeyboardView: View {
         GeometryReader { geometry in
             let layout = SoftwareKeyboardLayout.size
             let pad = Self.padding
-            let scale = min((geometry.size.width - pad * 2) / layout.width,
-                            (geometry.size.height - pad * 2) / layout.height)
+            // geometry.size can be zero on the first layout pass.
+            let scale = max(0.01, min((geometry.size.width - pad * 2) / layout.width,
+                                      (geometry.size.height - pad * 2) / layout.height))
             let originX = (geometry.size.width - layout.width * scale) / 2
             let originY = (geometry.size.height - layout.height * scale) / 2
 
@@ -391,7 +426,10 @@ private struct SoftwareKeyCap: View {
     let onPress: () -> Void
     let onRelease: () -> Void
 
-    @State private var isTracking = false
+    /// True while the mouse is down on this key. As a GestureState it
+    /// returns to false when the gesture ends *or is cancelled* (e.g. the
+    /// app is deactivated mid-click), so the key never stays stuck.
+    @GestureState private var isTracking = false
 
     private var ledColor: Color {
         // Hiragana and Zenkaku have green LEDs; the other five are red.
@@ -434,17 +472,19 @@ private struct SoftwareKeyCap: View {
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !isTracking {
-                        isTracking = true
-                        onPress()
-                    }
-                }
-                .onEnded { _ in
-                    isTracking = false
-                    onRelease()
+                .updating($isTracking) { _, tracking, _ in
+                    tracking = true
                 }
         )
+        // Press and release follow the tracking state, so a cancelled
+        // gesture releases the key just like a normal mouse-up.
+        .onChange(of: isTracking) { tracking in
+            if tracking {
+                onPress()
+            } else {
+                onRelease()
+            }
+        }
         .help(key.isOption ? "Click or hold: press / Double-click: lock / Click locked key: unlock" :
               (key.isModifier ? "Click: hold for the next key / Double-click: lock" : ""))
     }
@@ -494,6 +534,33 @@ final class SoftwareKeyboardWindowController: NSWindowController, NSWindowDelega
             panel.center()
         }
         panel.setFrameAutosaveName("SoftwareKeyboardWindow")
+
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(appWillResignActive(_:)),
+                           name: NSApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(appDidBecomeActive(_:)),
+                           name: NSApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    // hidesOnDeactivate hides the panel without closing it, so a click in
+    // progress would never see its mouse-up: release it here (locks stay)
+    // and stop polling while the panel is hidden.
+    @objc private func appWillResignActive(_ notification: Notification) {
+        guard window?.isVisible == true else { return }
+        model.releaseHeld()
+        model.pause()
+    }
+
+    @objc private func appDidBecomeActive(_ notification: Notification) {
+        // The panel reappears with the app if it was open; resume then.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.window?.isVisible == true else { return }
+            self.model.start()
+        }
     }
 
     var isVisible: Bool { window?.isVisible ?? false }

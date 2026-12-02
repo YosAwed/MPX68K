@@ -994,6 +994,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         resetItem.target = self
         systemMenu.addItem(resetItem)
 
+        let resetOPT1Item = NSMenuItem(title: "Reset with OPT.1 Held", action: #selector(resetSystemHoldingOPT1(_:)), keyEquivalent: "")
+        resetOPT1Item.target = self
+        resetOPT1Item.toolTip = "Boots with the standard device order (floppy first), ignoring the boot device set in SRAM"
+        systemMenu.addItem(resetOPT1Item)
+
         let mouseToggleItem = NSMenuItem(title: "Use MPX68K Mouse", action: #selector(toggleMouseMode(_:)), keyEquivalent: "m")
         mouseToggleItem.keyEquivalentModifierMask = [.command, .shift]
         mouseToggleItem.target = self
@@ -2809,6 +2814,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     @IBAction func resetSystem(_ sender: Any) {
         debugLog("AppDelegate.resetSystem called", category: .ui)
         gameViewController?.resetSystem(sender)
+    }
+
+    @IBAction func resetSystemHoldingOPT1(_ sender: Any) {
+        debugLog("AppDelegate.resetSystemHoldingOPT1 called", category: .ui)
+        gameViewController?.resetSystemHoldingOPT1(sender)
     }
 
     @IBAction func setMIDIDelay(_ sender: Any) {
