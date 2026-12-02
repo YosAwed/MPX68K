@@ -80,6 +80,9 @@ Keyboard_Init(void)
 	ZeroMemory(KeyPressed, sizeof(KeyPressed));
 	ZeroMemory(HostKeyPressed, sizeof(HostKeyPressed));
 	ZeroMemory(SoftwareKeyPressed, sizeof(SoftwareKeyPressed));
+	ResetHoldCode = 0;
+	ResetHoldWait = 0;
+	ResetHoldTicks = 0;
 	atomic_store(&KeyboardLEDs, 0);
 }
 
@@ -431,7 +434,7 @@ Keyboard_KeyUp(DWORD wp)
 		return;
 	}
 	HostKeyPressed[code] = 0;
-	if (!SoftwareKeyPressed[code]) {
+	if (!SoftwareKeyPressed[code] && ResetHoldCode != code) {
 		send_keycode(code, P6K_UP);
 	}
 }
@@ -441,7 +444,7 @@ void Keyboard_ReleaseHostKeys(void)
 	for (int code = 1; code < 0x80; code++) {
 		if (HostKeyPressed[code]) {
 			HostKeyPressed[code] = 0;
-			if (!SoftwareKeyPressed[code]) {
+			if (!SoftwareKeyPressed[code] && ResetHoldCode != code) {
 				send_keycode((BYTE)code, P6K_UP);
 			}
 		}
@@ -467,6 +470,7 @@ void Keyboard_ResetKeys(void)
 	KeyBufWP = 0;
 	KeyBufRP = 0;
 	KeyIntFlag = 0;
+	LastKey = 0;
 	ZeroMemory(KeyPressed, sizeof(KeyPressed));
 	ZeroMemory(HostKeyPressed, sizeof(HostKeyPressed));
 	ZeroMemory(SoftwareKeyPressed, sizeof(SoftwareKeyPressed));
@@ -574,7 +578,7 @@ Keyboard_SendScanCode(BYTE code, int down)
 		return;
 	}
 	SoftwareKeyPressed[code] = pressed;
-	if (!HostKeyPressed[code]) {
+	if (!HostKeyPressed[code] && (down || ResetHoldCode != code)) {
 		send_keycode(code, down ? P6K_DOWN : P6K_UP);
 	}
 }

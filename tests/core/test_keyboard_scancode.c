@@ -225,6 +225,44 @@ int main(void)
     for (int i = 0; i < 5; i++) { Keyboard_Int(); KeyIntFlag = 0; }
     assert(Keyboard_IsScanCodePressed(0x72));
 
+    /* Releasing OPT.1 from the panel or host while the reset hold is active
+     * does not emit a premature break; one break goes out when the hold ends. */
+    Keyboard_ResetKeys();
+    MFP[MFP_IERA] = 0x10;
+    MFP[MFP_IMRA] = 0x10;
+    Keyboard_HoldKeyAfterReset(0x72, 4);
+    Keyboard_Int();
+    assert(LastKey == 0x72);
+    KeyIntFlag = 0;
+    Keyboard_SendScanCode(0x72, 1);
+    Keyboard_SendScanCode(0x72, 0);
+    Keyboard_KeyDown(0x1cc);                 /* OPT.1 via KeyTable */
+    Keyboard_KeyUp(0x1cc);
+    Keyboard_KeyDown(0x1cc);
+    Keyboard_ReleaseHostKeys();
+    assert(Keyboard_IsScanCodePressed(0x72));
+    {
+        int breaks = 0;
+        for (int i = 0; i < 10; i++) {
+            Keyboard_Int();
+            if (KeyIntFlag) {
+                if (LastKey == 0xf2) breaks++;
+                KeyIntFlag = 0;
+            }
+        }
+        assert(breaks == 1);
+    }
+    assert(!Keyboard_IsScanCodePressed(0x72));
+
+    /* Keyboard_ResetKeys clears LastKey; Keyboard_Init clears any reset hold. */
+    LastKey = 0x72;
+    Keyboard_ResetKeys();
+    assert(LastKey == 0);
+    Keyboard_HoldKeyAfterReset(0x72, 10);
+    assert(Keyboard_IsOPT1HeldThroughReset());
+    Keyboard_Init();
+    assert(!Keyboard_IsOPT1HeldThroughReset());
+
     printf("test_keyboard_scancode: OK\n");
     return 0;
 }
