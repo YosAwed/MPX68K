@@ -1,0 +1,173 @@
+/*
+ * HDD image write-back in sasi.c (SASI_HDDBind / SASI_HDDSave /
+ * SASI_HDDReplaceBuffer). The buffer is only written to the file it was read
+ * from, only when the guest wrote to it, and never into a file of another
+ * size; replacing the buffer saves the old image's writes first.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "common.h"
+#include "prop.h"
+#include "ioc.h"
+#include "sasi.h"
+
+Win68Conf Config;
+BYTE IOC_IntStat;
+BYTE IOC_IntVect;
+BYTE *s_disk_image_buffer[5];
+long s_disk_image_buffer_size[5];
+
+void IRQH_IRQCallBack(BYTE irq) { (void)irq; }
+void IRQH_Int(BYTE irq, void *handler) { (void)irq; (void)handler; }
+void StatBar_HDD(int sw) { (void)sw; }
+DWORD GetTickCount(void) { return 0; }
+int Keyboard_IsOPT1HeldThroughReset(void) { return 0; }
+int SCSI_IsBlankImageMounted(void) { return 0; }
+int SCSI_HasBootActivity(void) { return 0; }
+void SCSI_LogText(const char *text) { (void)text; }
+void SCSI_InjectBoot(void) {}
+int X68000_GetStorageBusMode(void) { return 1; }
+int X68000_IsSCSIBootPending(void) { return 0; }
+int X68000_SCSI_IsMounted(int host, int id) { (void)host; (void)id; return 1; }
+int FDD_IsMounted(int drv) { (void)drv; return 0; }
+
+static int failures = 0;
+
+#define CHECK(cond, msg) do { \
+	if (cond) printf("PASS: %s\n", msg); \
+	else { printf("FAIL: %s\n", msg); failures++; } \
+} while (0)
+
+#define IMG_SIZE 4096
+
+static void make_file(char *path, BYTE fill, long size)
+{
+	strcpy(path, "/tmp/mpx68k_hddsave_XXXXXX");
+	int fd = mkstemp(path);
+	BYTE buf[IMG_SIZE];
+	memset(buf, fill, sizeof(buf));
+	while (size > 0) {
+		long n = size < (long)sizeof(buf) ? size : (long)sizeof(buf);
+		if (write(fd, buf, (size_t)n) != n) break;
+		size -= n;
+	}
+	close(fd);
+}
+
+static long file_size(const char *path)
+{
+	FILE *fp = fopen(path, "rb");
+	long size;
+	if (!fp) return -1;
+	fseek(fp, 0, SEEK_END);
+	size = ftell(fp);
+	fclose(fp);
+	return size;
+}
+
+/* 1 when every byte of the file is fill. */
+static int file_is(const char *path, BYTE fill)
+{
+	FILE *fp = fopen(path, "rb");
+	int c, ok = 1;
+	if (!fp) return 0;
+	while ((c = fgetc(fp)) != EOF) {
+		if (c != fill) { ok = 0; break; }
+	}
+	fclose(fp);
+	return ok;
+}
+
+/* Mounts path the way the app does: read it into a fresh buffer, then bind. */
+static void mount(const char *path)
+{
+	long size = file_size(path);
+	BYTE *buf = SASI_HDDReplaceBuffer(size);
+	FILE *fp = fopen(path, "rb");
+	if (fread(buf, 1, (size_t)size, fp) != (size_t)size) printf("short read\n");
+	fclose(fp);
+	SASI_HDDBind(path);
+}
+
+static void guest_write(BYTE value)
+{
+	memset(s_disk_image_buffer[4], value, (size_t)s_disk_image_buffer_size[4]);
+	SASI_SetDirtyFlag(0);
+}
+
+int main(void)
+{
+	char a[64], b[64], c[64], gone[64];
+
+	make_file(a, 0xAA, IMG_SIZE);
+	make_file(b, 0xBB, IMG_SIZE);
+	make_file(c, 0xCC, IMG_SIZE * 2);
+
+	/* Nothing written by the guest: nothing is saved. */
+	mount(a);
+	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_CLEAN, "unchanged image is not saved");
+	CHECK(file_is(a, 0xAA), "unchanged image file untouched");
+
+	/* Guest writes are saved in place to the file the image came from. */
+	guest_write(0x11);
+	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_OK, "written image is saved");
+	CHECK(file_is(a, 0x11) && file_size(a) == IMG_SIZE, "saved in place, same size");
+	CHECK(!SASI_IsDirty(0), "save clears the dirty flag");
+
+	/* A machine reset does not drop unsaved writes. */
+	guest_write(0x22);
+	SASI_Init();
+	CHECK(SASI_IsDirty(0), "SASI_Init keeps the dirty flag");
+
+	/* Loading the next image saves the old one's writes to the old file
+	 * first; the half-read new buffer belongs to no file until mounted. */
+	{
+		BYTE *buf = SASI_HDDReplaceBuffer(IMG_SIZE);
+		CHECK(file_is(a, 0x22), "replacing the buffer saves pending writes to the old file");
+		memset(buf, 0xBB, IMG_SIZE / 2);           /* partly read */
+		memset(buf + IMG_SIZE / 2, 0x00, IMG_SIZE / 2);
+		SASI_SetDirtyFlag(0);                       /* a guest write meanwhile */
+		CHECK(SASI_HDDSave() == SASI_HDD_SAVE_UNBOUND, "buffer being loaded is not saved");
+		CHECK(file_is(a, 0x22), "old file not overwritten with the next image");
+		SASI_HDDBind(b);
+	}
+	CHECK(!SASI_IsDirty(0), "a new buffer starts clean");
+
+	/* Ejected: the buffer belongs to no file any more. */
+	mount(b);
+	SASI_HDDUnbind();
+	guest_write(0x33);
+	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_UNBOUND, "ejected image is not saved");
+	CHECK(file_is(b, 0xBB), "ejected image file untouched");
+
+	/* A file of another size is not this image: refuse, keep the writes. */
+	mount(a);
+	SASI_HDDBind(c);              /* bound to a file of the wrong size */
+	guest_write(0x44);
+	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_FAILED, "size mismatch is refused");
+	CHECK(file_is(c, 0xCC) && file_size(c) == IMG_SIZE * 2, "mismatched file untouched");
+	CHECK(SASI_IsDirty(0), "refused save keeps the writes pending");
+
+	/* A missing file is not created. */
+	strcpy(gone, a);
+	strcat(gone, ".gone");
+	SASI_HDDBind(gone);
+	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_FAILED, "missing file is refused");
+	CHECK(access(gone, F_OK) != 0, "missing file is not created");
+
+	SASI_HDDUnbind();
+	unlink(a);
+	unlink(b);
+	unlink(c);
+	free(s_disk_image_buffer[4]);
+
+	if (failures) {
+		printf("%d check(s) failed\n", failures);
+		return 1;
+	}
+	printf("all tests passed\n");
+	return 0;
+}
