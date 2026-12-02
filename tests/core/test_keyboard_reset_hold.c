@@ -144,6 +144,40 @@ int main(void)
     poll_ticks(60, OPT1, &makes, &breaks);
     CHECK(breaks == 1 && !Keyboard_IsScanCodePressed(OPT1), "one break when the hold ends");
 
+    /* 7. Manual click while the receive interrupt is off, then the guest
+     *    enables it and reads UDR only from its interrupt handler (never
+     *    polls): the byte left unread in UDR becomes pending when the
+     *    interrupt is enabled, and every queued key gets through. */
+    machine_reset();
+    MFP_Write(MFP_ADDR(MFP_IERA), 0x00);
+    Keyboard_HoldKeyAfterReset(OPT1, HOLD_TICKS);
+    Keyboard_SendScanCode(OPT1, 1);
+    Keyboard_Int();                          /* manual make reaches UDR ... */
+    CHECK(KeyIntFlag && !(MFP[MFP_IPRA] & 0x10), "byte in UDR, no interrupt while disabled");
+    Keyboard_SendScanCode(OPT1, 0);
+    MFP_Write(MFP_ADDR(MFP_IERA), 0x18);     /* ... then the guest enables it */
+    MFP_Write(MFP_ADDR(MFP_IMRA), 0x18);
+    CHECK(MFP[MFP_IPRA] & 0x10, "unread byte becomes pending when the interrupt is enabled");
+    makes = breaks = 0;
+    {
+        BYTE last = 0;
+        for (i = 0; i < HOLD_TICKS + 10; i++) {
+            Keyboard_Int();
+            if ((MFP[MFP_IPRA] & 0x10) && (MFP[MFP_IMRA] & 0x10)) {
+                BYTE code;
+                MFP_Write(MFP_ADDR(MFP_IPRA), (BYTE)~0x10);   /* acknowledge */
+                code = MFP_Read(MFP_ADDR(MFP_UDR));          /* handler reads UDR */
+                if (code == OPT1) makes++;
+                if (code == (OPT1 | 0x80)) breaks++;
+                last = code;
+            }
+        }
+        CHECK(!KeyIntFlag && KeyBufRP == KeyBufWP, "interrupt-driven guest drains every key");
+        CHECK(makes >= 2 && breaks == 2 && last == (OPT1 | 0x80),
+              "manual make/break, then the hold's make(s) and its single break");
+        CHECK(!Keyboard_IsScanCodePressed(OPT1), "OPT.1 not left down");
+    }
+
     if (failures) {
         printf("%d check(s) failed\n", failures);
         return 1;
