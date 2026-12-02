@@ -11,7 +11,6 @@
 #include "sasi.h"
 #include "scsi.h"
 #include "irqh.h"
-#include "fdd.h"
 #include "../x11/keyboard.h"
 
 char SASI_Name[16][MAX_PATH];
@@ -33,7 +32,27 @@ BYTE SASI_SenseStatPtr = 0;
 WORD SASI_BufSize = 256;  // Current buffer size (256 for normal sectors, 8 for READ CAPACITY)
 
 int        hddtrace = 0;
-static int s_scsi_boot_intercept_armed = 0;
+/*
+ * SCSI boot intercept state machine (active only when WinX68k_Reset arms it
+ * for SCSI / SCSI-U mode):
+ *   DISARMED            - inactive (SASI mode, or boot already handed over)
+ *   ARMED               - armed at reset; fires on the first SASI select
+ *                         during IPL ROM init unless OPT.1 is held
+ *   OPT1_WAIT_FDD       - OPT.1 was held at the IPL init SASI select; waiting
+ *                         for the IPL ROM to attempt FDD 0-3 (virtual or
+ *                         FLOPPY Ukun) in STD boot order
+ *   OPT1_ARMED_POST_FDD - FDC has been accessed after SASI init; if FDD 0-3
+ *                         fail and the IPL ROM falls through to SASI select,
+ *                         inject SCSI HDD boot. Disarmed as soon as a floppy
+ *                         boots (PC enters main memory, see SASI_NotifyCPUAt).
+ */
+enum {
+	SASI_SCSI_INTERCEPT_DISARMED = 0,
+	SASI_SCSI_INTERCEPT_ARMED = 1,
+	SASI_SCSI_INTERCEPT_OPT1_WAIT_FDD = 2,
+	SASI_SCSI_INTERCEPT_OPT1_ARMED_POST_FDD = 3
+};
+static int s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_DISARMED;
 int s_sasi_detected = 0;  /* Set to 1 after first SASI reset ($E96005) */
 
 /* Per-access SASI register trace. Default OFF: the IPL ROM probe loop
@@ -45,7 +64,31 @@ static int s_sasi_access_trace = 0;
 
 void SASI_ArmSCSIBootIntercept(int arm)
 {
-	s_scsi_boot_intercept_armed = arm;
+	s_scsi_boot_intercept_state = arm ? SASI_SCSI_INTERCEPT_ARMED : SASI_SCSI_INTERCEPT_DISARMED;
+}
+
+void SASI_NotifyFDCAccess(void)
+{
+	if (s_scsi_boot_intercept_state == SASI_SCSI_INTERCEPT_OPT1_WAIT_FDD) {
+		s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_OPT1_ARMED_POST_FDD;
+	}
+}
+
+// Main memory ends at $C00000 (12 MB). The IPL ROM runs only from ROM until
+// it jumps to a boot sector it has read into RAM ($2000), so the first PC in
+// main memory means a floppy has booted. Expansion ROMs ($EA0000, e.g. the
+// SCSI ROM's init entry) and the rest of the I/O space do not count.
+#define SASI_MAIN_MEMORY_END 0x00C00000U
+
+void SASI_NotifyCPUAt(DWORD pc)
+{
+	if ((pc & 0x00FFFFFFU) >= SASI_MAIN_MEMORY_END) {
+		return;
+	}
+	if (s_scsi_boot_intercept_state == SASI_SCSI_INTERCEPT_OPT1_WAIT_FDD ||
+	    s_scsi_boot_intercept_state == SASI_SCSI_INTERCEPT_OPT1_ARMED_POST_FDD) {
+		s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_DISARMED;
+	}
 }
 
 int SASI_IsReady(void)
@@ -221,7 +264,7 @@ fclose(fp);
 void SASI_Init(void)
 {
 	s_sasi_detected = 0;  /* Reset detection flag */
-	s_scsi_boot_intercept_armed = 0;
+	s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_DISARMED;
 	SASI_Phase = 0;
 	SASI_Sector = 0;
 	SASI_Blocks = 0;
@@ -639,23 +682,29 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 	}
 	if ( (adr==0xe96007)&&(SASI_Phase==0) )
 	{
-		if (s_scsi_boot_intercept_armed) {
-			s_scsi_boot_intercept_armed = 0;
+		if (s_scsi_boot_intercept_state == SASI_SCSI_INTERCEPT_ARMED) {
 			// Reset with OPT.1 held asks for the standard device order,
 			// floppy first. Injecting the SCSI boot here jumps to the HDD
-			// before the IPL ROM ever decides the order, so leave the boot
-			// to the IPL ROM when a floppy is there for it to boot.
-			int fd_present = 0, drv;
-			for (drv = 0; drv < 4; drv++) {
-				if (FDD_IsMounted(drv)) fd_present = 1;
-			}
-			if (Keyboard_IsOPT1HeldThroughReset() && fd_present) {
+			// before the IPL ROM ever decides the order, so defer the
+			// intercept until after the IPL has tried FDD 0-3 (virtual
+			// images and FLOPPY Ukun alike). If no bootable floppy is
+			// found, the IPL falls through to SASI select and triggers
+			// SCSI_InjectBoot() below.
+			if (Keyboard_IsOPT1HeldThroughReset()) {
 				extern void SCSI_LogText(const char *text);
-				SCSI_LogText("SCSI_INJECT_BOOT: OPT.1 held and a floppy is mounted - IPL ROM boots with the standard order");
+				s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_OPT1_WAIT_FDD;
+				SCSI_LogText("SCSI_INJECT_BOOT: OPT.1 held - deferring until after IPL FDD boot check");
 			} else {
+				s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_DISARMED;
 				SCSI_InjectBoot();
 				return;
 			}
+		} else if (s_scsi_boot_intercept_state == SASI_SCSI_INTERCEPT_OPT1_ARMED_POST_FDD) {
+			extern void SCSI_LogText(const char *text);
+			s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_DISARMED;
+			SCSI_LogText("SCSI_INJECT_BOOT: OPT.1 FDD boot fell through - injecting SCSI HDD boot");
+			SCSI_InjectBoot();
+			return;
 		}
 		printf("SASI_Write: device select data=$%02X HDImage[0]='%.20s' buf=%p size=%ld\n",
 		       (unsigned int)data,

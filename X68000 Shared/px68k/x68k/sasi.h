@@ -10,6 +10,10 @@ int SASI_IsReady(void);
 void SASI_SetImageSize(int drive, DWORD size_bytes);
 DWORD SASI_GetImageSize(int drive);
 void SASI_ArmSCSIBootIntercept(int arm);
+void SASI_NotifyFDCAccess(void);
+// Called with the CPU's PC between execution slices: a PC in main memory
+// means a floppy booted, which ends the OPT.1 fall-through to the HDD.
+void SASI_NotifyCPUAt(DWORD pc);
 BYTE SASI_IsDirty(int drive);
 void SASI_ClearDirtyFlag(int drive);
 void SASI_SetDirtyFlag(int drive);
