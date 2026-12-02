@@ -13,6 +13,7 @@
 #include "fileio.h"
 #include "winx68k.h"
 #include "fuk.h"
+#include "sasi.h"
 
 int X68000_GetStorageBusMode(void);
 int X68000_SCSI_IsMounted(int host, int id);
@@ -553,6 +554,9 @@ fclose(fp);
 // -----------------------------------------------------------------------
 void FASTCALL FDC_Write(DWORD adr, BYTE data)
 {
+	if (adr==0xe94003 || adr==0xe94005 || adr==0xe94007) {
+		SASI_NotifyFDCAccess();
+	}
 	if ( FUK_IsActive() && ((adr==0xe94001)||(adr==0xe94003)||(adr==0xe94005)||(adr==0xe94007)) ) {
 		FUK_Write((BYTE)(adr&0x0f), data);
 		return;
