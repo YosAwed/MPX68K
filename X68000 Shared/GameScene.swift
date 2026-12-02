@@ -61,6 +61,9 @@ class GameScene: SKScene {
     // シフトキーの状態を追跡
     private var isShiftKeyPressed = false
     private var mappedPressedKeys: [UInt16: (index: UInt32, shift: Bool)] = [:]
+    /// Last Keyboard_ResetKeys count seen; a machine reset drops every key
+    /// the guest saw held, so the host-side SHIFT/mapped-key tracking is reset too.
+    private var lastKeyboardResetCount = X68000_Key_GetResetCount()
     
     fileprivate var label: SKLabelNode?
     fileprivate var labelStatus: SKLabelNode?
@@ -663,13 +666,19 @@ class GameScene: SKScene {
     }
     
     // MARK: - System Management
-    func resetSystem() {
+    /// - Parameter heldScanCode: an X68000 key to hold through the reset,
+    ///   e.g. 0x72 (OPT.1) to boot with the standard device order.
+    func resetSystem(holding heldScanCode: UInt8? = nil) {
         clearGuestPowerOff()
         midiController.resetInternalSC55()
         infoLog("GameScene.resetSystem() called - performing manual reset", category: .emulation)
         // Persist SRAM before reset so SWITCH changes survive disk swaps/resets.
         fileSystem?.saveSRAM()
-        X68000_Reset()
+        if let code = heldScanCode {
+            X68000_ResetHoldingKey(UInt32(code))
+        } else {
+            X68000_Reset()
+        }
         infoLog("System reset completed", category: .emulation)
     }
 
@@ -1645,6 +1654,12 @@ class GameScene: SKScene {
     var h: Int = 1
     
     override func update(_ currentTime: TimeInterval) {
+        let keyboardResetCount = X68000_Key_GetResetCount()
+        if keyboardResetCount != lastKeyboardResetCount {
+            lastKeyboardResetCount = keyboardResetCount
+            isShiftKeyPressed = false
+            mappedPressedKeys.removeAll()
+        }
         // Safety: Only update if emulator is properly initialized
         guard isEmulatorInitialized else {
             return

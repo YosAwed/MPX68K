@@ -45,6 +45,21 @@ static BYTE HostKeyPressed[0x80];
 static BYTE SoftwareKeyPressed[0x80];
 // Active-high snapshot for the UI; wire commands use active-low LED bits.
 static atomic_uchar KeyboardLEDs;
+// Bumped by Keyboard_ResetKeys so the UI can drop keys it thinks are held.
+static atomic_uint KeyResetCount;
+// A key held through a reset ("hold OPT.1 and reset"). Nothing is sent
+// until the guest enables the MFP receive-buffer-full interrupt (the IPL's
+// keyboard handler): a make code delivered before that is never taken, and
+// would leave KeyIntFlag set so no later key got through either. Then the
+// make code repeats, like the keyboard's typematic repeat, for
+// ResetHoldTicks, and a single break ends the hold. Counted in
+// Keyboard_Int calls (about four per frame).
+static BYTE ResetHoldCode;
+static int ResetHoldWait;	// ticks left to wait for the interrupt
+static int ResetHoldTicks;	// ticks left to hold once delivering
+#define RESET_HOLD_REPEAT 16	// ticks between repeated make codes (~4 frames)
+#define RESET_HOLD_MAX_WAIT (4 * 60 * 10)	// give up after ~10 s
+#define MFP_INT_KEY_RX 0x10	// IERA/IMRA bit of MFP_Int(3), receive buffer full
 
 struct keyboard_key kbd_key[] = {
 #include "keytbl.inc"
@@ -443,6 +458,80 @@ void Keyboard_ReceiveCommand(BYTE command)
 	}
 }
 
+// Machine reset: the guest starts over with no keys held, so forget every
+// held key (host and software keyboard) without sending break codes, and
+// drop codes still queued from before the reset. The LEDs keep their state
+// until the guest sends a new LED command, as the real keyboard does.
+void Keyboard_ResetKeys(void)
+{
+	KeyBufWP = 0;
+	KeyBufRP = 0;
+	KeyIntFlag = 0;
+	ZeroMemory(KeyPressed, sizeof(KeyPressed));
+	ZeroMemory(HostKeyPressed, sizeof(HostKeyPressed));
+	ZeroMemory(SoftwareKeyPressed, sizeof(SoftwareKeyPressed));
+	ResetHoldCode = 0;
+	ResetHoldWait = 0;
+	ResetHoldTicks = 0;
+	atomic_fetch_add(&KeyResetCount, 1);
+}
+
+// Hold a key as if it were kept down through the reset that just happened.
+// Call right after the machine reset. ticks counts Keyboard_Int calls.
+void Keyboard_HoldKeyAfterReset(BYTE code, int ticks)
+{
+	if (code == NC || code >= 0x80 || ticks <= 0) {
+		return;
+	}
+	ResetHoldCode = code;
+	ResetHoldWait = RESET_HOLD_MAX_WAIT;
+	ResetHoldTicks = ticks;
+	KeyPressed[code] = 1;	// show it held; the make code goes out later
+}
+
+static void Keyboard_ResetHoldTick(void)
+{
+	BYTE code = ResetHoldCode;
+
+	if (ResetHoldWait) {
+		if ((MFP[MFP_IERA] & MFP_INT_KEY_RX) && (MFP[MFP_IMRA] & MFP_INT_KEY_RX)) {
+			ResetHoldWait = 0;
+			send_keycode(code, P6K_DOWN);
+		} else if (--ResetHoldWait == 0) {
+			// The guest never enabled the interrupt: drop the hold quietly.
+			ResetHoldCode = 0;
+			ResetHoldTicks = 0;
+			if (!HostKeyPressed[code] && !SoftwareKeyPressed[code]) {
+				KeyPressed[code] = 0;
+			}
+		}
+		return;
+	}
+	if (!ResetHoldTicks) {
+		return;
+	}
+	if (--ResetHoldTicks == 0) {
+		ResetHoldCode = 0;
+		if (!HostKeyPressed[code] && !SoftwareKeyPressed[code]) {
+			send_keycode(code, P6K_UP);
+		}
+	} else if (ResetHoldTicks % RESET_HOLD_REPEAT == 0 && KeyBufRP == KeyBufWP && !KeyIntFlag) {
+		send_keycode(code, P6K_DOWN);	// typematic-style repeat
+	}
+}
+
+// True while OPT.1 is being held through a reset (System > Reset with OPT.1
+// Held), i.e. while the guest should boot with the standard device order.
+int Keyboard_IsOPT1HeldThroughReset(void)
+{
+	return ResetHoldCode == 0x72;
+}
+
+unsigned int Keyboard_GetResetCount(void)
+{
+	return atomic_load(&KeyResetCount);
+}
+
 BYTE Keyboard_GetLEDState(void)
 {
 	return atomic_load(&KeyboardLEDs);
@@ -456,6 +545,7 @@ BYTE Keyboard_GetLEDState(void)
 void
 Keyboard_Int(void)
 {
+	Keyboard_ResetHoldTick();
 	if (KeyBufRP != KeyBufWP) {
 //		printf("KeyBufRP:%d, KeyBufWP:%d\n", KeyBufRP, KeyBufWP);
 		if (!KeyIntFlag) {
