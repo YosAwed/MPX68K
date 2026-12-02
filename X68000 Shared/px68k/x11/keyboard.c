@@ -520,6 +520,13 @@ static void Keyboard_ResetHoldTick(void)
 	}
 }
 
+// True while OPT.1 is being held through a reset (System > Reset with OPT.1
+// Held), i.e. while the guest should boot with the standard device order.
+int Keyboard_IsOPT1HeldThroughReset(void)
+{
+	return ResetHoldCode == 0x72;
+}
+
 unsigned int Keyboard_GetResetCount(void)
 {
 	return atomic_load(&KeyResetCount);
