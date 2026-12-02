@@ -12,6 +12,7 @@
 #include "scsi.h"
 #include "irqh.h"
 #include "fdd.h"
+#include "fuk.h"
 #include "../x11/keyboard.h"
 
 char SASI_Name[16][MAX_PATH];
@@ -645,7 +646,7 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 			// floppy first. Injecting the SCSI boot here jumps to the HDD
 			// before the IPL ROM ever decides the order, so leave the boot
 			// to the IPL ROM when a floppy is there for it to boot.
-			int fd_present = 0, drv;
+			int fd_present = FUK_IsActive() ? 1 : 0, drv;
 			for (drv = 0; drv < 4; drv++) {
 				if (FDD_IsMounted(drv)) fd_present = 1;
 			}
