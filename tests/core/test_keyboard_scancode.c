@@ -12,6 +12,9 @@ BYTE LastKey;
 BYTE MFP[24];                                /* only IERA/IMRA are read */
 static int mfp_irqs;
 void MFP_Int(int irq) { (void)irq; mfp_irqs++; }
+/* Stands in for mfp.c: here the test sets IERA/IMRA itself. The real
+ * guest-write tracking is covered by test_keyboard_reset_hold. */
+int MFP_KeyRxEnabledByGuest(void) { return (MFP[MFP_IERA] & 0x10) && (MFP[MFP_IMRA] & 0x10); }
 
 static BYTE pop(void)
 {
