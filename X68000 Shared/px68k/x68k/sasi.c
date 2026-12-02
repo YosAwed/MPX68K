@@ -12,6 +12,10 @@
 #include "scsi.h"
 #include "irqh.h"
 #include "../x11/keyboard.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 char SASI_Name[16][MAX_PATH];
 BYTE SASI_Buf[256];
@@ -240,6 +244,138 @@ void SASI_SetDirtyFlag(int drive) {
 }
 
 // -----------------------------------------------------------------------
+//   HDD image write-back
+//
+//   The HDD image (SASI or SCSI) lives in s_disk_image_buffer[4]; guest
+//   writes go to that buffer and are written back to the image file later.
+//   The buffer is bound to the file it was read from when the image is
+//   mounted, and the binding ends as soon as the buffer is replaced, so a
+//   save never writes one image's data (or a half-read buffer) into another
+//   image's file. A save only happens when the guest has written something.
+// -----------------------------------------------------------------------
+static pthread_mutex_t s_hdd_save_lock = PTHREAD_MUTEX_INITIALIZER;
+static char  s_hdd_bound_path[MAX_PATH];
+static BYTE* s_hdd_bound_buffer = NULL;
+static long  s_hdd_bound_size = 0;
+
+static int SASI_HDDSaveLocked(void)
+{
+	FILE* fp;
+	long fileSize;
+	size_t written;
+
+	if (!s_Sasi_dirty_flag[0]) {
+		return SASI_HDD_SAVE_CLEAN;
+	}
+	if (s_hdd_bound_path[0] == '\0' || s_hdd_bound_buffer == NULL ||
+	    s_hdd_bound_buffer != s_disk_image_buffer[4] ||
+	    s_hdd_bound_size != s_disk_image_buffer_size[4] || s_hdd_bound_size <= 0) {
+		return SASI_HDD_SAVE_UNBOUND;
+	}
+	// Overwrite in place: never create or truncate the file. A file that
+	// is gone or has changed size is not the image this buffer came from.
+	fp = fopen(s_hdd_bound_path, "r+b");
+	if (fp == NULL) {
+		printf("SASI_HDDSave: cannot open %s for writing\n", s_hdd_bound_path);
+		return SASI_HDD_SAVE_FAILED;
+	}
+	if (fseek(fp, 0, SEEK_END) != 0 || (fileSize = ftell(fp)) != s_hdd_bound_size) {
+		printf("SASI_HDDSave: %s is not %ld bytes - not saved\n", s_hdd_bound_path, s_hdd_bound_size);
+		fclose(fp);
+		return SASI_HDD_SAVE_FAILED;
+	}
+	rewind(fp);
+	// Clear the flag before copying: a guest write made during the copy
+	// sets it again and is saved next time.
+	s_Sasi_dirty_flag[0] = 0;
+	written = fwrite(s_hdd_bound_buffer, 1, (size_t)s_hdd_bound_size, fp);
+	if (fclose(fp) != 0 || written != (size_t)s_hdd_bound_size) {
+		printf("SASI_HDDSave: write error on %s (%zu of %ld bytes)\n",
+		       s_hdd_bound_path, written, s_hdd_bound_size);
+		s_Sasi_dirty_flag[0] = 1;
+		return SASI_HDD_SAVE_FAILED;
+	}
+	printf("SASI_HDDSave: saved %ld bytes to %s\n", s_hdd_bound_size, s_hdd_bound_path);
+	return SASI_HDD_SAVE_OK;
+}
+
+// The image in s_disk_image_buffer[4] was read from path: bind them.
+void SASI_HDDBind(const char* path)
+{
+	pthread_mutex_lock(&s_hdd_save_lock);
+	if (path != NULL && s_disk_image_buffer[4] != NULL && s_disk_image_buffer_size[4] > 0) {
+		// A buffer bound for the first time was just read from the file, so
+		// it matches it (anything written while it was being read is not
+		// part of either image). Binding the same buffer again keeps its
+		// pending writes.
+		if (s_hdd_bound_buffer != s_disk_image_buffer[4]) {
+			s_Sasi_dirty_flag[0] = 0;
+		}
+		strncpy(s_hdd_bound_path, path, MAX_PATH - 1);
+		s_hdd_bound_path[MAX_PATH - 1] = '\0';
+		s_hdd_bound_buffer = s_disk_image_buffer[4];
+		s_hdd_bound_size = s_disk_image_buffer_size[4];
+	} else {
+		s_hdd_bound_path[0] = '\0';
+		s_hdd_bound_buffer = NULL;
+		s_hdd_bound_size = 0;
+	}
+	pthread_mutex_unlock(&s_hdd_save_lock);
+}
+
+// The image was ejected: later writes to the buffer belong to no file.
+void SASI_HDDUnbind(void)
+{
+	pthread_mutex_lock(&s_hdd_save_lock);
+	s_hdd_bound_path[0] = '\0';
+	s_hdd_bound_buffer = NULL;
+	s_hdd_bound_size = 0;
+	pthread_mutex_unlock(&s_hdd_save_lock);
+}
+
+int SASI_HDDSave(void)
+{
+	int result;
+	pthread_mutex_lock(&s_hdd_save_lock);
+	result = SASI_HDDSaveLocked();
+	pthread_mutex_unlock(&s_hdd_save_lock);
+	return result;
+}
+
+// Replaces the HDD buffer with a new one of size bytes (contents undefined,
+// for the caller to read the next image into). Unsaved writes to the old
+// image are saved first; the new buffer is bound to nothing until the
+// caller mounts it (SASI_HDDBind via X68000_LoadHDD).
+// Returns NULL, leaving the old buffer, its binding and its pending writes
+// as they were, when those writes could not be saved: the load is refused
+// rather than the writes thrown away. (Ejecting the image unbinds it and
+// gives up its unsaved writes; a load after that goes ahead.)
+BYTE* SASI_HDDReplaceBuffer(long size)
+{
+	BYTE* buffer;
+	pthread_mutex_lock(&s_hdd_save_lock);
+	if (SASI_HDDSaveLocked() == SASI_HDD_SAVE_FAILED) {
+		printf("SASI_HDDReplaceBuffer: unsaved HDD writes could not be saved - load refused\n");
+		pthread_mutex_unlock(&s_hdd_save_lock);
+		return NULL;
+	}
+	s_hdd_bound_path[0] = '\0';
+	s_hdd_bound_buffer = NULL;
+	s_hdd_bound_size = 0;
+	s_Sasi_dirty_flag[0] = 0;
+	if (s_disk_image_buffer[4] != NULL) {
+		free(s_disk_image_buffer[4]);
+		s_disk_image_buffer[4] = NULL;
+		s_disk_image_buffer_size[4] = 0;
+	}
+	buffer = (BYTE*)malloc(size);
+	s_disk_image_buffer[4] = buffer;
+	s_disk_image_buffer_size[4] = buffer ? size : 0;
+	pthread_mutex_unlock(&s_hdd_save_lock);
+	return buffer;
+}
+
+// -----------------------------------------------------------------------
 //   わりこみ～
 // -----------------------------------------------------------------------
 DWORD FASTCALL SASI_Int(BYTE irq)
@@ -278,10 +414,11 @@ void SASI_Init(void)
 	SASI_Error = 0;
 	SASI_SenseStatPtr = 0;
 	
-	// Initialize image size and dirty flag arrays
+	// Initialize image size array. The dirty flags are left alone: they say
+	// whether the buffer differs from the image file, which a machine reset
+	// does not change (writes made before the reset still have to be saved).
 	for (int i = 0; i < 5; i++) {
 		s_Sasi_image_size[i] = 0;
-		s_Sasi_dirty_flag[i] = 0;
 	}
 
 	// Restore HDD size from memory buffer (set by Swift side)

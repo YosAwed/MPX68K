@@ -8,6 +8,7 @@ test_fdd_mount
 test_gvram_sp
 test_mfp_hsync
 test_sasi_opt1_boot
+test_hdd_save
 test_scc_rs232c
 test_scrbuf
 test_sram_memsize
