@@ -18,6 +18,18 @@ BYTE Timer_TBO = 0;
 static BYTE Timer_Reload[4] = {0, 0, 0, 0};
 static int Timer_Tick[4] = {0, 0, 0, 0};
 static const int Timer_Prescaler[8] = {1, 10, 25, 40, 125, 160, 250, 500};
+// Set when a guest write to IERA/IMRA leaves the receive-buffer-full
+// interrupt enabled in both; MFP_Init clears it. MFP_Init's own register
+// values already have that bit set, so the registers alone cannot tell
+// whether the guest (the IPL's keyboard set-up) has enabled it yet.
+static BYTE s_key_rx_enabled_by_guest = 0;
+#define MFP_INT_KEY_RX 0x10	// IERA/IMRA bit of MFP_Int(3)
+
+int MFP_KeyRxEnabledByGuest(void)
+{
+	return s_key_rx_enabled_by_guest &&
+	       (MFP[MFP_IERA] & MFP_INT_KEY_RX) && (MFP[MFP_IMRA] & MFP_INT_KEY_RX);
+}
 
 // -----------------------------------------------------------------------
 //   優先割り込みのチェックをし、該当ベクタを返す
@@ -140,6 +152,7 @@ void MFP_Init(void)
 	};
 	memcpy(MFP, initregs, 24);
 	for (i=0; i<4; i++) Timer_Tick[i] = 0;
+	s_key_rx_enabled_by_guest = 0;
 }
 
 
@@ -229,10 +242,24 @@ fclose(fp);
 		{
 		case MFP_IERA:
 		case MFP_IERB:
+		{
+			BYTE was_enabled = MFP[reg];
 			MFP[reg] = data;
 			MFP[reg+2] &= data;  // 禁止されたものはIPRA/Bを落とす
+			if (reg == MFP_IERA) {
+				// A byte that reached UDR while the receive interrupt was
+				// disabled raised nothing. Enabling the interrupt with that
+				// byte still unread makes it pending now, or a guest that
+				// reads UDR only from its interrupt handler would never
+				// read it, and no later key could get through either.
+				if (!(was_enabled & MFP_INT_KEY_RX) && (data & MFP_INT_KEY_RX) && KeyIntFlag)
+					MFP[MFP_IPRA] |= MFP_INT_KEY_RX;
+				if ((MFP[MFP_IERA] & MFP_INT_KEY_RX) && (MFP[MFP_IMRA] & MFP_INT_KEY_RX))
+					s_key_rx_enabled_by_guest = 1;
+			}
 			MFP_RecheckInt();
 			break;
+		}
 		case MFP_IPRA:
 		case MFP_IPRB:
 		case MFP_ISRA:
@@ -243,6 +270,8 @@ fclose(fp);
 		case MFP_IMRA:
 		case MFP_IMRB:
 			MFP[reg] = data;
+			if (reg == MFP_IMRA && (MFP[MFP_IERA] & MFP_INT_KEY_RX) && (MFP[MFP_IMRA] & MFP_INT_KEY_RX))
+				s_key_rx_enabled_by_guest = 1;
 			MFP_RecheckInt();
 			break;
 		case MFP_TSR:

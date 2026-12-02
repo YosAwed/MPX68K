@@ -7,6 +7,7 @@ test_fdc_readid
 test_fdd_mount
 test_gvram_sp
 test_mfp_hsync
+test_sasi_opt1_boot
 test_scc_rs232c
 test_scrbuf
 test_sram_memsize
@@ -14,6 +15,7 @@ test_sram_scsi
 test_sysport
 test_fuk
 test_keyboard_scancode
+test_keyboard_reset_hold
 *.dSYM/
 _test_image.d88
 test_c68k_ops

@@ -2496,6 +2496,14 @@ static void SCSI_HandleBoot(void)
 	C68k_Set_SR(&C68K, 0x2000);  // supervisor mode, IPL=0
 	SCSI_LogText("SCSI_BOOT_SR_FIX set SR=$2000 (IPL=0, interrupts enabled)");
 
+	// Match SCSI_CommitDeferredBoot() so booting via the $EA0020 ROM entry
+	// leaves IOCS[$F5], $E96000 SPC mapping, and SRAM overlays in the same state.
+	Memory_WriteD(0x7D4, SCSI_SYNTH_IOCS_ENTRY);
+	Memory_SetSCSIMode();
+	SRAM_SetSCSIBoardOverlay(1);
+	SRAM_SetBootDeviceOverride(-1);
+	SASI_ArmSCSIBootIntercept(0);
+
 	C68k_Set_DReg(&C68K, 0, 0);  // d0 = 0 (成功)
 #endif
 }

@@ -25,6 +25,7 @@ int FUK_IsActive(void) { return 0; }
 BYTE FUK_Read(BYTE reg) { (void)reg; return 0xff; }
 void FUK_Write(BYTE reg, BYTE data) { (void)reg; (void)data; }
 void FUK_SetForceReady(int ready) { (void)ready; }
+void SASI_NotifyFDCAccess(void) {}
 
 static const FDCID kSectorID = { 2, 1, 5, 3 };
 static int g_readid_result;

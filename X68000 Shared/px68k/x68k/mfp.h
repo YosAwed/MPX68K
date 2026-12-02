@@ -41,5 +41,9 @@ void FASTCALL MFP_Write(DWORD adr, BYTE data);
 void FASTCALL MFP_Timer(long clock);
 void FASTCALL MFP_TimerA(void);
 void MFP_Int(int irq);
+// Nonzero once the guest has itself enabled the receive-buffer-full
+// interrupt (IERA and IMRA bit 4) since the last MFP_Init, and while it
+// stays enabled. MFP_Init's own register values do not count.
+int MFP_KeyRxEnabledByGuest(void);
 
 #endif //_winx68k_mfp

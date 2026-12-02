@@ -1007,6 +1007,8 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
                         }
                         if (SCSI_HasDeferredBoot()) {
                             SCSI_CommitDeferredBoot();
+                        } else {
+                            SASI_NotifyCPUAt(C68k_Get_PC(&C68K));
                         }
 #endif /* HAVE_C68K */
                         m -= m68000_ICountBk;
@@ -2761,6 +2763,8 @@ static void ms_step_c68k_instruction(void) {
     C68k_Exec(&C68K, 1);
     if (SCSI_HasDeferredBoot()) {
         SCSI_CommitDeferredBoot();
+    } else {
+        SASI_NotifyCPUAt(C68k_Get_PC(&C68K));
     }
 }
 #endif
