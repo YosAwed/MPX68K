@@ -108,14 +108,31 @@ int main(void)
 	SASI_Write(0xe96007, 0x01); /* IPL falls through to SASI HD0 */
 	CHECK(g_scsi_inject_calls == 1, "OPT.1 + empty FLOPPY Ukun falls through even after hold expires");
 
-	/* 5. OPT.1 reset with bootable floppy: SASI_NotifyGuestBooted disarms fall-through. */
+	/* 5. OPT.1 reset with bootable floppy: the jump into the boot sector in
+	 *    RAM disarms the fall-through. */
 	reset_case(1, 1, 1);
 	SASI_Write(0xe96007, 0x01); /* IPL SASI init */
 	SASI_Write(0xe96005, 0x00);
+	SASI_NotifyCPUAt(0xFF0D56); /* slices end in the IPL ROM ... */
+	SASI_NotifyCPUAt(0xEA0070); /* ... and in the SCSI ROM's init entry */
 	FDC_Write(0xe94007, 0x80);  /* IPL probes FDD 0 and boots floppy */
-	SASI_NotifyGuestBooted();   /* CPU jumped to RAM (< $FC0000) */
+	SASI_NotifyCPUAt(0xEA0070);
+	SASI_NotifyCPUAt(0x002000); /* CPU runs the boot sector at $2000 */
 	SASI_Write(0xe96007, 0x01); /* Booted Human68k later probes SASI */
 	CHECK(g_scsi_inject_calls == 0, "booted floppy OS probing SASI does not hijack into SCSI boot");
+
+	/* 5b. Empty FDD with slices ending in expansion ROM and I/O space before
+	 *     and after the FDD check: the fall-through to the HDD still happens. */
+	reset_case(1, 1, 0);
+	SASI_Write(0xe96007, 0x01); /* IPL SASI init */
+	SASI_Write(0xe96005, 0x00);
+	SASI_NotifyCPUAt(0xEA0070); /* SCSI ROM init entry */
+	SASI_NotifyCPUAt(0xFC0000); /* internal SCSI ROM area */
+	FDC_Write(0xe94005, 0x01);  /* IPL checks FDD 0: empty */
+	SASI_NotifyCPUAt(0xEA0070);
+	SASI_NotifyCPUAt(0xC00000); /* first address past main memory */
+	SASI_Write(0xe96007, 0x01); /* IPL falls through to SASI HD0 */
+	CHECK(g_scsi_inject_calls == 1, "expansion ROM execution does not cancel the HDD fall-through");
 
 	/* 6. SASI mode (disarmed): never injects SCSI boot. */
 	reset_case(0, 1, 0);

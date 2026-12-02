@@ -44,7 +44,7 @@ int        hddtrace = 0;
  *   OPT1_ARMED_POST_FDD - FDC has been accessed after SASI init; if FDD 0-3
  *                         fail and the IPL ROM falls through to SASI select,
  *                         inject SCSI HDD boot. Disarmed as soon as a floppy
- *                         boots (PC enters RAM below $FC0000).
+ *                         boots (PC enters main memory, see SASI_NotifyCPUAt).
  */
 enum {
 	SASI_SCSI_INTERCEPT_DISARMED = 0,
@@ -74,8 +74,17 @@ void SASI_NotifyFDCAccess(void)
 	}
 }
 
-void SASI_NotifyGuestBooted(void)
+// Main memory ends at $C00000 (12 MB). The IPL ROM runs only from ROM until
+// it jumps to a boot sector it has read into RAM ($2000), so the first PC in
+// main memory means a floppy has booted. Expansion ROMs ($EA0000, e.g. the
+// SCSI ROM's init entry) and the rest of the I/O space do not count.
+#define SASI_MAIN_MEMORY_END 0x00C00000U
+
+void SASI_NotifyCPUAt(DWORD pc)
 {
+	if ((pc & 0x00FFFFFFU) >= SASI_MAIN_MEMORY_END) {
+		return;
+	}
 	if (s_scsi_boot_intercept_state == SASI_SCSI_INTERCEPT_OPT1_WAIT_FDD ||
 	    s_scsi_boot_intercept_state == SASI_SCSI_INTERCEPT_OPT1_ARMED_POST_FDD) {
 		s_scsi_boot_intercept_state = SASI_SCSI_INTERCEPT_DISARMED;
