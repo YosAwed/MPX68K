@@ -303,11 +303,19 @@ int SASI_HDDSave(void)
 // for the caller to read the next image into). Unsaved writes to the old
 // image are saved first; the new buffer is bound to nothing until the
 // caller mounts it (SASI_HDDBind via X68000_LoadHDD).
+// Returns NULL, leaving the old buffer, its binding and its pending writes
+// as they were, when those writes could not be saved: the load is refused
+// rather than the writes thrown away. (Ejecting the image unbinds it and
+// gives up its unsaved writes; a load after that goes ahead.)
 BYTE* SASI_HDDReplaceBuffer(long size)
 {
 	BYTE* buffer;
 	pthread_mutex_lock(&s_hdd_save_lock);
-	SASI_HDDSaveLocked();
+	if (SASI_HDDSaveLocked() == SASI_HDD_SAVE_FAILED) {
+		printf("SASI_HDDReplaceBuffer: unsaved HDD writes could not be saved - load refused\n");
+		pthread_mutex_unlock(&s_hdd_save_lock);
+		return NULL;
+	}
 	s_hdd_bound_path[0] = '\0';
 	s_hdd_bound_buffer = NULL;
 	s_hdd_bound_size = 0;

@@ -158,6 +158,23 @@ int main(void)
 	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_FAILED, "missing file is refused");
 	CHECK(access(gone, F_OK) != 0, "missing file is not created");
 
+	/* Loading another image while those writes cannot be saved is refused:
+	 * the buffer, its binding and its writes stay as they were. */
+	{
+		BYTE *before = s_disk_image_buffer[4];
+		long before_size = s_disk_image_buffer_size[4];
+		CHECK(SASI_HDDReplaceBuffer(IMG_SIZE) == NULL, "replace refused when pending writes cannot be saved");
+		CHECK(s_disk_image_buffer[4] == before && s_disk_image_buffer_size[4] == before_size,
+		      "refused replace keeps the old buffer");
+		CHECK(before[0] == 0x44 && SASI_IsDirty(0), "refused replace keeps the writes pending");
+		CHECK(SASI_HDDSave() == SASI_HDD_SAVE_FAILED, "refused replace keeps the binding");
+	}
+
+	/* Ejecting gives the writes up; the next load goes ahead. */
+	SASI_HDDUnbind();
+	CHECK(SASI_HDDReplaceBuffer(IMG_SIZE) != NULL, "replace goes ahead after eject");
+	CHECK(!SASI_IsDirty(0), "replaced buffer starts clean");
+
 	SASI_HDDUnbind();
 	unlink(a);
 	unlink(b);
