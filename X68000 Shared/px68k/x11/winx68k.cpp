@@ -1481,7 +1481,8 @@ long s_disk_image_buffer_size[5] = {0};
 BYTE* X68000_GetDiskImageBufferPointer( const long drive, const long size ){
 	if ( drive == 4 ) {
 		// The HDD buffer: save the old image's pending writes and unbind it
-		// from its file before the next image is read in.
+		// from its file before the next image is read in. NULL (load
+		// refused, old image kept) when those writes cannot be saved.
 		return SASI_HDDReplaceBuffer( size );
 	}
 	if ( s_disk_image_buffer[drive] != NULL ){
