@@ -1479,6 +1479,11 @@ BYTE* s_disk_image_buffer[5] = {0};    // Dynamic allocation up to 80MB
 long s_disk_image_buffer_size[5] = {0};
 
 BYTE* X68000_GetDiskImageBufferPointer( const long drive, const long size ){
+	if ( drive == 4 ) {
+		// The HDD buffer: save the old image's pending writes and unbind it
+		// from its file before the next image is read in.
+		return SASI_HDDReplaceBuffer( size );
+	}
 	if ( s_disk_image_buffer[drive] != NULL ){
 		free( s_disk_image_buffer[drive] );
 		s_disk_image_buffer[drive] = NULL;
@@ -1585,6 +1590,8 @@ void X68000_LoadHDD( const char* filename )
 	for (int i = 0; i < 16; i++) {
 		strncpy(Config.HDImage[i], filename, MAX_PATH);
 	}
+	// The buffer now holds this file's image: saves write it back here.
+	SASI_HDDBind(filename);
 
 	// SRAM boot device is managed by SRAM.DAT / SRAM_Init.
 	// Do NOT force $80 here - respect the user's SWITCH.X settings.
@@ -1620,6 +1627,7 @@ void X68000_EjectHDD()
 	for (int i = 0; i < 16; i++) {
 		Config.HDImage[i][0] = '\0';
 	}
+	SASI_HDDUnbind();
 }
 
 const int X68000_IsHDDReady()
@@ -1634,32 +1642,13 @@ const char* X68000_GetHDDFilename()
 
 void X68000_SaveHDD()
 {
-	// Save memory buffer to file
-	if (Config.HDImage[0][0] == '\0') {
-		printf("X68000_SaveHDD: No HDD image path set\n");
+	// Writes the guest's changes back to the image file the buffer was read
+	// from, and only when there are changes (this runs on every app
+	// deactivation via saveSRAM). SCSI-U writes go straight to the device.
+	if (g_storage_bus_mode == 2) {
 		return;
 	}
-
-	if (s_disk_image_buffer[4] == NULL || s_disk_image_buffer_size[4] <= 0) {
-		printf("X68000_SaveHDD: No HDD data in buffer\n");
-		return;
-	}
-
-	FILE* fp = fopen(Config.HDImage[0], "wb");
-	if (!fp) {
-		printf("X68000_SaveHDD: Failed to open file for writing: %s\n", Config.HDImage[0]);
-		return;
-	}
-
-	size_t written = fwrite(s_disk_image_buffer[4], 1, s_disk_image_buffer_size[4], fp);
-	fclose(fp);
-
-	if (written == (size_t)s_disk_image_buffer_size[4]) {
-		printf("X68000_SaveHDD: Saved %ld bytes to %s\n", s_disk_image_buffer_size[4], Config.HDImage[0]);
-		SASI_ClearDirtyFlag(0);
-	} else {
-		printf("X68000_SaveHDD: Write error - only %zu of %ld bytes written\n", written, s_disk_image_buffer_size[4]);
-	}
+	SASI_HDDSave();
 }
 
 const int X68000_IsHDDDirty()

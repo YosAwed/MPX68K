@@ -3753,6 +3753,9 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					DWORD wi;
 					for (wi = 0; wi < byteLen; wi++)
 						s_disk_image_buffer[4][byteOff + wi] = Memory_ReadB(srcAddr + wi);
+					if (byteLen > 0) {
+						SASI_SetDirtyFlag(0);  // so the write reaches the image file
+					}
 				}
 			}
 			// MODE SELECT ($15/$55): accept and ignore
