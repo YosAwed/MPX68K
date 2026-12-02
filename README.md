@@ -181,7 +181,7 @@ Normal disk swaps after startup do not trigger this reset.
 
 #### System Menu
 - **Reset System**: Hard-reset the emulator
-- **Reset with OPT.1 Held**: Reset as if OPT.1 were held down, so the IPL ignores the boot device set in SRAM and boots with the standard order (floppy first). OPT.1 stays down for about three seconds of emulated time
+- **Reset with OPT.1 Held**: Reset as if OPT.1 were held down, so the IPL ignores the boot device set in SRAM and boots with the standard order (floppy first; with no bootable floppy it falls through to the hard disk). OPT.1 stays down for about three seconds of emulated time
 - **Use MPX68K Mouse** (⇧⌘M): Toggle X68000 mouse capture
 - **Joycard Mode**: Toggle between keyboard input and joycard input
 - **US Keyboard Layout**: Translate ANSI symbol keys

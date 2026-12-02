@@ -163,9 +163,11 @@ int main(void)
      * would block every later key). Then the make code repeats while the
      * guest keeps up, and a single break ends the hold. */
     Keyboard_ResetKeys();
+    assert(!Keyboard_IsOPT1HeldThroughReset());
     MFP[MFP_IERA] = 0;
     MFP[MFP_IMRA] = 0;
     Keyboard_HoldKeyAfterReset(0x72, 100);
+    assert(Keyboard_IsOPT1HeldThroughReset());   /* the SCSI boot intercept asks */
     assert(Keyboard_IsScanCodePressed(0x72));    /* shown held meanwhile */
     for (int i = 0; i < 300; i++) Keyboard_Int();
     assert(KeyBufRP == KeyBufWP);
@@ -187,6 +189,14 @@ int main(void)
     }
     assert(!Keyboard_IsScanCodePressed(0x72));
     assert(KeyBufRP == KeyBufWP);
+
+    /* Another key held through a reset is not a request for the standard
+     * boot order, and the hold ending or a reset withdraws the request. */
+    Keyboard_ResetKeys();
+    Keyboard_HoldKeyAfterReset(0x71, 100);
+    assert(!Keyboard_IsOPT1HeldThroughReset());
+    Keyboard_ResetKeys();
+    assert(!Keyboard_IsOPT1HeldThroughReset());
 
     /* A second reset cancels a hold in progress without a break. */
     Keyboard_HoldKeyAfterReset(0x72, 100);

@@ -11,6 +11,8 @@
 #include "sasi.h"
 #include "scsi.h"
 #include "irqh.h"
+#include "fdd.h"
+#include "../x11/keyboard.h"
 
 char SASI_Name[16][MAX_PATH];
 BYTE SASI_Buf[256];
@@ -639,8 +641,21 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 	{
 		if (s_scsi_boot_intercept_armed) {
 			s_scsi_boot_intercept_armed = 0;
-			SCSI_InjectBoot();
-			return;
+			// Reset with OPT.1 held asks for the standard device order,
+			// floppy first. Injecting the SCSI boot here jumps to the HDD
+			// before the IPL ROM ever decides the order, so leave the boot
+			// to the IPL ROM when a floppy is there for it to boot.
+			int fd_present = 0, drv;
+			for (drv = 0; drv < 4; drv++) {
+				if (FDD_IsMounted(drv)) fd_present = 1;
+			}
+			if (Keyboard_IsOPT1HeldThroughReset() && fd_present) {
+				extern void SCSI_LogText(const char *text);
+				SCSI_LogText("SCSI_INJECT_BOOT: OPT.1 held and a floppy is mounted - IPL ROM boots with the standard order");
+			} else {
+				SCSI_InjectBoot();
+				return;
+			}
 		}
 		printf("SASI_Write: device select data=$%02X HDImage[0]='%.20s' buf=%p size=%ld\n",
 		       (unsigned int)data,
