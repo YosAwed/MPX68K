@@ -242,12 +242,24 @@ fclose(fp);
 		{
 		case MFP_IERA:
 		case MFP_IERB:
+		{
+			BYTE was_enabled = MFP[reg];
 			MFP[reg] = data;
 			MFP[reg+2] &= data;  // 禁止されたものはIPRA/Bを落とす
-			if (reg == MFP_IERA && (MFP[MFP_IERA] & MFP_INT_KEY_RX) && (MFP[MFP_IMRA] & MFP_INT_KEY_RX))
-				s_key_rx_enabled_by_guest = 1;
+			if (reg == MFP_IERA) {
+				// A byte that reached UDR while the receive interrupt was
+				// disabled raised nothing. Enabling the interrupt with that
+				// byte still unread makes it pending now, or a guest that
+				// reads UDR only from its interrupt handler would never
+				// read it, and no later key could get through either.
+				if (!(was_enabled & MFP_INT_KEY_RX) && (data & MFP_INT_KEY_RX) && KeyIntFlag)
+					MFP[MFP_IPRA] |= MFP_INT_KEY_RX;
+				if ((MFP[MFP_IERA] & MFP_INT_KEY_RX) && (MFP[MFP_IMRA] & MFP_INT_KEY_RX))
+					s_key_rx_enabled_by_guest = 1;
+			}
 			MFP_RecheckInt();
 			break;
+		}
 		case MFP_IPRA:
 		case MFP_IPRB:
 		case MFP_ISRA:
