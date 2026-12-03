@@ -3409,7 +3409,14 @@ extension GameScene {
             if let characters = event.characters, !characters.isEmpty {
                 joycard?.handleCharacterInput(String(characters.first!), false)
             }
-            if shouldForwardToX68KeyboardInJoycardMode(event) {
+            // Also forward releases of special keys (F keys, arrows, ...)
+            // that resolve to a KeyTable index: one pressed in keyboard
+            // mode must still reach the guest as a key-up if the mode was
+            // switched before it was released, or it stays held in the
+            // guest. Key-down forwarding is unchanged, and a key-up for a
+            // key that is not down is a no-op in the core.
+            if shouldForwardToX68KeyboardInJoycardMode(event)
+                || getMacKeyToX68KeyTableIndex(event.keyCode) != 0 {
                 handleX68KeyboardInput(event, isKeyDown: false)
             }
         case .keyboard:
