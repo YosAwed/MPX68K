@@ -3382,6 +3382,10 @@ extension GameScene {
                !hostPressedKeys.values.contains(key.index) {
                 X68000_Key_Up(key.index)
             }
+            // The same host key may also hold a plain record, when Shift
+            // changed during an auto-repeat (2, then @ through the US
+            // mapping): release it as well, or it stays held in the guest.
+            releaseHostKey(event.keyCode)
             setGuestShift(event.modifierFlags.contains(.shift))
             return true
         }
