@@ -3435,7 +3435,7 @@ extension GameScene {
 
     // In joycard mode only the control keys needed to get through menus
     // and prompts reach the X68000 keyboard; everything else (Space, letters
-    // such as Z/A/B/WASD/J/K) drives the joycard and must not also type.
+    // such as Z/X/B/WASD/J/K) drives the joycard and must not also type.
     private func shouldForwardToX68KeyboardInJoycardMode(_ event: NSEvent) -> Bool {
         switch event.keyCode {
         case 36, 51, 48, 53: // Return, Backspace, Tab, Esc
