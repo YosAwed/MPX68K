@@ -61,6 +61,10 @@ class GameScene: SKScene {
     // シフトキーの状態を追跡
     private var isShiftKeyPressed = false
     private var mappedPressedKeys: [UInt16: (index: UInt32, shift: Bool)] = [:]
+    /// KeyTable index each host key (by macOS keyCode) pressed in the guest
+    /// through handleX68KeyboardInput. A key-up releases exactly the guest key
+    /// its own key-down pressed, in either input mode.
+    private var hostPressedKeys: [UInt16: UInt32] = [:]
     /// Last Keyboard_ResetKeys count seen; a machine reset drops every key
     /// the guest saw held, so the host-side SHIFT/mapped-key tracking is reset too.
     private var lastKeyboardResetCount = X68000_Key_GetResetCount()
@@ -1659,6 +1663,7 @@ class GameScene: SKScene {
             lastKeyboardResetCount = keyboardResetCount
             isShiftKeyPressed = false
             mappedPressedKeys.removeAll()
+            hostPressedKeys.removeAll()
         }
         // Safety: Only update if emulator is properly initialized
         guard isEmulatorInitialized else {
@@ -3191,6 +3196,7 @@ extension GameScene {
         X68000_Key_ReleaseHostKeys()
         isShiftKeyPressed = false
         mappedPressedKeys.removeAll()
+        hostPressedKeys.removeAll()
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -3231,45 +3237,59 @@ extension GameScene {
             }
         }
         
+        if isKeyDown {
+            if let index = keyTableIndex(for: event) {
+                pressHostKey(event.keyCode, index: index)
+            }
+        } else {
+            releaseHostKey(event.keyCode)
+        }
+    }
+
+    /// The KeyTable index a key-down sends: special keys first, then the
+    /// printable character (so Shift combinations map correctly), then the
+    /// physical key's base character.
+    private func keyTableIndex(for event: NSEvent) -> UInt32? {
         // 最初に特殊キー（文字なし）をチェック
         let x68KeyTableIndex = getMacKeyToX68KeyTableIndex(event.keyCode)
         if x68KeyTableIndex != 0 {
-            // print("🐛 Using special key KeyTable index: \(x68KeyTableIndex) for keyCode: \(event.keyCode)")
-            if isKeyDown {
-                X68000_Key_Down(x68KeyTableIndex)
-            } else {
-                X68000_Key_Up(x68KeyTableIndex)
-            }
-            return
+            return x68KeyTableIndex
         }
-
         // Use character-based processing to handle shift key combinations correctly
         if let characters = event.characters,
            let char = characters.first,
            let ascii = char.asciiValue,
            ascii >= 32 && ascii <= 126 { // printable ASCII range
-            // print("🟢 Using character mapping: '\(char)' ASCII: \(ascii) for keyCode: \(event.keyCode)")
-            if isKeyDown {
-                X68000_Key_Down(UInt32(ascii))
-            } else {
-                X68000_Key_Up(UInt32(ascii))
-            }
-            return
+            return UInt32(ascii)
         }
-
         // フォールバック: 物理キーベースのマッピング（修飾キーに依存しない基本文字）
         if let baseChar = getBaseCharacterForKeyCode(event.keyCode),
            let ascii = baseChar.asciiValue {
-            // print("🐛 Using physical key mapping: '\(baseChar)' ASCII: \(ascii) for keyCode: \(event.keyCode)")
-            if isKeyDown {
-                X68000_Key_Down(UInt32(ascii))
-            } else {
-                X68000_Key_Up(UInt32(ascii))
-            }
-            return
+            return UInt32(ascii)
         }
-        
-        // print("🐛 Unmapped macOS keyCode: \(event.keyCode)")
+        return nil
+    }
+
+    private func pressHostKey(_ keyCode: UInt16, index: UInt32) {
+        if let previous = hostPressedKeys[keyCode], previous != index {
+            // The same physical key now resolves to another guest key (for
+            // example Shift changed during auto-repeat): release the old one.
+            releaseHostKey(keyCode)
+        }
+        hostPressedKeys[keyCode] = index
+        X68000_Key_Down(index)
+    }
+
+    /// Releases the guest key this host key pressed, unless another held host
+    /// key (plain or US-layout mapped) still holds the same guest key. A host
+    /// key that pressed nothing (for example one used only by the joycard)
+    /// releases nothing.
+    private func releaseHostKey(_ keyCode: UInt16) {
+        guard let index = hostPressedKeys.removeValue(forKey: keyCode) else { return }
+        if !hostPressedKeys.values.contains(index),
+           !mappedPressedKeys.values.contains(where: { $0.index == index }) {
+            X68000_Key_Up(index)
+        }
     }
     
     static let configurableFunctionKeys: [(name: String, code: UInt16, defaultAction: Int)] = [
@@ -3358,7 +3378,8 @@ extension GameScene {
 
     private func handleMappedKeyboardInput(_ event: NSEvent, isKeyDown: Bool) -> Bool {
         if !isKeyDown, let key = mappedPressedKeys.removeValue(forKey: event.keyCode) {
-            if !mappedPressedKeys.values.contains(where: { $0.index == key.index }) {
+            if !mappedPressedKeys.values.contains(where: { $0.index == key.index }),
+               !hostPressedKeys.values.contains(key.index) {
                 X68000_Key_Up(key.index)
             }
             setGuestShift(event.modifierFlags.contains(.shift))
@@ -3412,38 +3433,19 @@ extension GameScene {
             if shouldForwardToX68KeyboardInJoycardMode(event) {
                 handleX68KeyboardInput(event, isKeyDown: false)
             } else {
-                // Also forward releases of keys that reach the X68000
-                // keyboard by another route than the whitelist above:
-                // special keys (F keys, arrows, ...) that resolve to a
-                // KeyTable index, and printable keys (letters, digits,
-                // symbols) that are sent by character. One pressed in
-                // keyboard mode must still reach the guest as a key-up if
-                // the mode was switched before it was released, or it
-                // stays held in the guest. Key-down forwarding is
-                // unchanged, and a key-up for a key that is not down is a
-                // no-op in the core. Send only the key-up, without
-                // handleX68KeyboardInput's SHIFT reconciliation: guest
-                // SHIFT must stay set while a held mapped symbol needs it,
-                // and flagsChanged already releases it when the physical
-                // Shift goes up.
-                let index = getMacKeyToX68KeyTableIndex(event.keyCode)
-                if index != 0 {
-                    X68000_Key_Up(index)
-                } else if let characters = event.characters,
-                          let char = characters.first,
-                          let ascii = char.asciiValue,
-                          ascii >= 32 && ascii <= 126 {
-                    // Printable keys have no KeyTable index; resolve the
-                    // release from the character, as in
-                    // handleX68KeyboardInput.
-                    X68000_Key_Up(UInt32(ascii))
-                } else if let baseChar = getBaseCharacterForKeyCode(event.keyCode),
-                          let ascii = baseChar.asciiValue {
-                    // Fallback for keys whose event carries no usable
-                    // character: resolve from the physical key, as in
-                    // handleX68KeyboardInput.
-                    X68000_Key_Up(UInt32(ascii))
-                }
+                // A key pressed in keyboard mode must still reach the guest
+                // as a key-up if the mode was switched to joycard before it
+                // was released, or it stays held in the guest. Release only
+                // the guest key that this host key's own key-down pressed
+                // (special key, printable character or base character alike);
+                // a key used only by the joycard pressed nothing and releases
+                // nothing, so it cannot clear a guest key another host key
+                // still holds. Key-down forwarding is unchanged. Send only
+                // the key-up, without handleX68KeyboardInput's SHIFT
+                // reconciliation: guest SHIFT must stay set while a held
+                // mapped symbol needs it, and flagsChanged already releases
+                // it when the physical Shift goes up.
+                releaseHostKey(event.keyCode)
             }
         case .keyboard:
             // X68000 keyboard input handling
