@@ -180,10 +180,12 @@ class X68JoyCard : X68Device
             JoySet(device_id, JOY_RIGHT, pressed)
         case 0x31: // Space (Button A)
             JoySet(device_id, JOY_TRG2, pressed)
-        case 0x06: // Z (Button B)
-            JoySet(device_id, JOY_TRG1, pressed)
-        case 0x00: // A (Button A alternative)
+        case 0x06: // Z (Button A)
             JoySet(device_id, JOY_TRG2, pressed)
+        case 0x07: // X (Button B)
+            JoySet(device_id, JOY_TRG1, pressed)
+        // No keyCode mapping for A: in the WASD layout below A is Left, and
+        // pressing it must not also press Button A.
         case 0x0B: // B (Button B alternative)
             JoySet(device_id, JOY_TRG1, pressed)
         default:
