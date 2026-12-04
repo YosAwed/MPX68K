@@ -202,8 +202,8 @@ Normal disk swaps after startup do not trigger this reset.
 #### Joycard Input
 In **Joycard Mode**:
 - **Arrow Keys** or **WASD**: 8-direction movement
-- **Z**, **Space** or **J**: Button A
-- **X** or **K**: Button B
+- **X**, **Space** or **J**: Button A
+- **Z** or **K**: Button B
 - The on-screen joycard can also be clicked; its A/B map to X68000 triggers A/B
 
 Physical game controllers (GameController and generic USB HID joysticks) drive joystick port 0 regardless of the input mode.
