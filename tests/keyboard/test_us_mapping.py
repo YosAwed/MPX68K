@@ -61,7 +61,7 @@ print('X68000 function key mappings passed')
 
 # Exercise actual key-down/key-up code with fake events and a recording core.
 start = scene.index('    private func usSymbolMapping(')
-end = scene.index('    func getMacKeyToX68KeyTableIndex(', start)
+end = scene.index('    func getBaseCharacterForKeyCode(', start)
 methods = scene[start:end].replace('private func', 'func').replace('override func', 'func')
 config_start = scene.index('    static let configurableFunctionKeys:')
 config_end = scene.index('    // Translate the character', config_start)
@@ -161,6 +161,23 @@ switched.keyUp(with: roman)
 switched.keyUp(with: quote)
 precondition(events == ["down:481", "down:55", "up:481", "down:459", "up:459", "up:55"])
 precondition(switched.mappedPressedKeys.isEmpty && !switched.isShiftKeyPressed)
+// Special-key releases after a mode switch must not release a held symbol's SHIFT.
+events = []
+let special = Keyboard()
+let star = NSEvent(keyCode: 28, characters: "*", modifierFlags: .shift)
+precondition(special.handleMappedKeyboardInput(star, isKeyDown: true))
+let f1 = NSEvent(keyCode: 122, characters: nil, modifierFlags: .shift)
+let left = NSEvent(keyCode: 123, characters: nil, modifierFlags: .shift)
+X68000_Key_Down(special.getMacKeyToX68KeyTableIndex(f1.keyCode))
+X68000_Key_Down(special.getMacKeyToX68KeyTableIndex(left.keyCode))
+special.currentInputMode = .joycard
+special.keyUp(with: f1)
+special.keyUp(with: left)
+precondition(events == ["down:481", "down:58", "down:446", "down:276", "up:446", "up:276"])
+precondition(special.isShiftKeyPressed)
+special.keyUp(with: NSEvent(keyCode: 28, characters: "8", modifierFlags: []))
+precondition(Array(events.suffix(2)) == ["up:58", "up:481"])
+precondition(special.mappedPressedKeys.isEmpty && !special.isShiftKeyPressed)
 // Function remapping stays active with US symbol translation disabled.
 events = []
 UserDefaults.standard.set(false, forKey: "USKeyboardLayout")
