@@ -3412,19 +3412,37 @@ extension GameScene {
             if shouldForwardToX68KeyboardInJoycardMode(event) {
                 handleX68KeyboardInput(event, isKeyDown: false)
             } else {
-                // Also forward releases of special keys (F keys, arrows, ...)
-                // that resolve to a KeyTable index: one pressed in keyboard
-                // mode must still reach the guest as a key-up if the mode was
-                // switched before it was released, or it stays held in the
-                // guest. Key-down forwarding is unchanged, and a key-up for a
-                // key that is not down is a no-op in the core. Send only the
-                // key-up, without handleX68KeyboardInput's SHIFT
-                // reconciliation: guest SHIFT must stay set while a held
-                // mapped symbol needs it, and flagsChanged already releases
-                // it when the physical Shift goes up.
+                // Also forward releases of keys that reach the X68000
+                // keyboard by another route than the whitelist above:
+                // special keys (F keys, arrows, ...) that resolve to a
+                // KeyTable index, and printable keys (letters, digits,
+                // symbols) that are sent by character. One pressed in
+                // keyboard mode must still reach the guest as a key-up if
+                // the mode was switched before it was released, or it
+                // stays held in the guest. Key-down forwarding is
+                // unchanged, and a key-up for a key that is not down is a
+                // no-op in the core. Send only the key-up, without
+                // handleX68KeyboardInput's SHIFT reconciliation: guest
+                // SHIFT must stay set while a held mapped symbol needs it,
+                // and flagsChanged already releases it when the physical
+                // Shift goes up.
                 let index = getMacKeyToX68KeyTableIndex(event.keyCode)
                 if index != 0 {
                     X68000_Key_Up(index)
+                } else if let characters = event.characters,
+                          let char = characters.first,
+                          let ascii = char.asciiValue,
+                          ascii >= 32 && ascii <= 126 {
+                    // Printable keys have no KeyTable index; resolve the
+                    // release from the character, as in
+                    // handleX68KeyboardInput.
+                    X68000_Key_Up(UInt32(ascii))
+                } else if let baseChar = getBaseCharacterForKeyCode(event.keyCode),
+                          let ascii = baseChar.asciiValue {
+                    // Fallback for keys whose event carries no usable
+                    // character: resolve from the physical key, as in
+                    // handleX68KeyboardInput.
+                    X68000_Key_Up(UInt32(ascii))
                 }
             }
         case .keyboard:
