@@ -1067,6 +1067,19 @@ void MCU_EncoderTrigger(int dir)
 static bool hostLoaded = false;
 static int16_t hostSamples[8][2];
 static unsigned hostRead = 0, hostWrite = 0;
+// The emulated DAC idles at a constant offset (1/64 of full scale with the mk1 ROMs)
+// that the real module's output coupling capacitors remove. Passed through, every host
+// buffer gap turns it into an audible low buzz. One-pole high-pass at about 5 Hz.
+static float dcLastIn[2], dcLastOut[2];
+static const float dcPole = 0.99951f; // 1 - 2*pi*5/64000
+
+static float removeDC(int channel, float in)
+{
+    const float out = in - dcLastIn[channel] + dcPole * dcLastOut[channel];
+    dcLastIn[channel] = in;
+    dcLastOut[channel] = out;
+    return out;
+}
 
 void LCD_Write(uint32_t, uint8_t) {}
 void LCD_Enable(uint32_t) {}
@@ -1116,6 +1129,7 @@ extern "C" void X68SC55_Reset(void)
     analog_end_time = uart_rx_delay = uart_tx_delay = 0;
     uart_read_ptr = uart_write_ptr = uart_rx_byte = 0;
     hostRead = hostWrite = 0;
+    dcLastIn[0] = dcLastIn[1] = dcLastOut[0] = dcLastOut[1] = 0;
     MCU_Init();
     MCU_Reset();
     TIMER_Reset();
@@ -1156,8 +1170,8 @@ extern "C" bool X68SC55_Render(float *left, float *right, size_t frames)
                 MCU_GA_SetGAInt(1, 1);
             }
         }
-        left[i] = hostSamples[hostRead % 8][0] / 32768.0f;
-        right[i] = hostSamples[hostRead % 8][1] / 32768.0f;
+        left[i] = removeDC(0, hostSamples[hostRead % 8][0] / 32768.0f);
+        right[i] = removeDC(1, hostSamples[hostRead % 8][1] / 32768.0f);
         ++hostRead;
     }
     return true;
