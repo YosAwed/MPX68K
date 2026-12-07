@@ -912,6 +912,18 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
         // Never run past the end of the current raster: hsync, raster
         // interrupts and line drawing are only processed between slices.
         if ( n > clk_next-clk_count ) n = clk_next-clk_count;
+        // End the slice when an OPM timer overflows, so its interrupt is
+        // raised at that point instead of at the end of the raster. Guest
+        // code that runs at the same raster position every frame would
+        // otherwise meet every timer interrupt at the same few cycles.
+        {
+            int opm_left = OPM_TimerNextEvent();
+            if ( opm_left > 0 ) {
+                long long cyc = ((long long)opm_left*clk_num - ClkUsed + 10LL*clk_den - 1) / (10LL*clk_den);
+                if ( cyc < 1 ) cyc = 1;
+                if ( n > cyc ) n = (int)cyc;
+            }
+        }
         if ( n < 0 ) n = 0;
 //        C68K.ICount = m68000_ICountBk = 0;            // ������ȯ������Ϳ���Ƥ����ʤ��ȥ����CARAT��
 
@@ -1042,6 +1054,7 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
                     }
 
         MFP_Timer(usedclk);
+        OPM_Timer(usedclk);
         RTC_Timer(usedclk);
         SCC_Timer(usedclk);     // RS-232C character timing and link
         DMA_Exec(0);
@@ -1066,7 +1079,6 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
             CRTC_HorizontalFrontPorch();
 
             ADPCM_PreUpdate(hclk_line);
-            OPM_Timer(hclk_line);
             MIDI_Timer(hclk_line);
 
             KeyIntCnt++;
