@@ -18,6 +18,6 @@ fi
 
 # XDF = raw 2HD dump: 77 cylinders x 2 heads x 8 sectors x 1024 bytes
 rm -f spbetest.xdf
-dd if=/dev/zero of=spbetest.xdf bs=1024 count=1232 status=none
-dd if=spbetest.bin of=spbetest.xdf conv=notrunc status=none
+dd if=/dev/zero of=spbetest.xdf bs=1024 count=1232
+dd if=spbetest.bin of=spbetest.xdf conv=notrunc
 echo "spbetest.xdf ready ($size bytes of boot code)"
