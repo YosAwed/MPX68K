@@ -14,6 +14,10 @@ Local changes dated 2026-09-07:
   behavior; stub write-only LCD display functions; reset RAM, UART, analog and
   timer state; bound UART writes and render work; silence repeated error traps;
   provide an explicit analog-pin fallback required by the host compiler.
+- `core/mcu.cpp` (2026-12-06): `X68SC55_Render` passes its output through a one-pole
+  high-pass at about 5 Hz, reset with the module. The emulated DAC idles at a constant
+  1/64 full-scale offset, which the real module's coupling capacitors remove; left in,
+  every host buffer gap made it a steady low buzz.
 - `core/mcu.h`: replace SDL atomic button type with a worker-owned integer.
 - `core/submcu.cpp`: remove an unused SDL audio include.
 - `core/mcu_timer.h`: expose the existing timer reset function.

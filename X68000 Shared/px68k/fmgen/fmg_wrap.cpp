@@ -26,6 +26,7 @@ public:
 	virtual ~MyOPM() {}
 	void WriteIO(DWORD adr, BYTE data);
 	void Count2(DWORD clock);
+	int NextEvent10M();
 private:
 	virtual void Intr(bool);
 	int CurReg;
@@ -36,6 +37,7 @@ private:
 MyOPM::MyOPM()
 {
 	CurReg = 0;
+	CurCount = 0;
 }
 
 #define FM_MIDI_OUT (0)
@@ -147,6 +149,18 @@ void MyOPM::Count2(DWORD clock)
 	CurCount %= 10;
 }
 
+// 10 MHz cycles until the next timer A/B overflow, or -1 when both timers
+// are stopped. Count2 turns cycles into whole microseconds and keeps the
+// remainder in CurCount, so that remainder is already on the way.
+int MyOPM::NextEvent10M()
+{
+	int32 us = GetNextEvent();
+	if ( us <= 0 ) return -1;
+	long long left = (long long)us * 10 - CurCount;
+	if ( left < 1 ) return 1;
+	return ( left > 0x7fffffff ) ? 0x7fffffff : (int)left;
+}
+
 
 static MyOPM* opm = NULL;
 
@@ -208,6 +222,12 @@ void OPM_Update(short *buffer, int length, int rate, BYTE *pbsp, BYTE *pbep)
 void FASTCALL OPM_Timer(DWORD step)
 {
 	if ( opm ) opm->Count2(step);
+}
+
+
+int OPM_TimerNextEvent(void)
+{
+	return ( opm ) ? opm->NextEvent10M() : -1;
 }
 
 
