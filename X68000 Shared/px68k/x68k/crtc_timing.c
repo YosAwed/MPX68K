@@ -24,6 +24,18 @@ CrtcScanMode CrtcTiming_DecodeScanMode(BYTE r20)
     return CRTC_SCAN_NORMAL;
 }
 
+int CrtcTiming_SpriteAreaDecoded(BYTE r20, DWORD addr)
+{
+    addr &= 0x00ffffffUL;
+    if ((r20 & 0x12) != 0x12)
+        return 1;
+    if (addr >= 0x00eb0000UL && addr < 0x00eb0800UL)
+        return 0;
+    if (addr >= 0x00eb8000UL && addr < 0x00ec0000UL)
+        return 0;
+    return 1;
+}
+
 void CrtcTiming_MapRaster(CrtcScanMode mode, int raster_offset,
                           int field_parity, CrtcRasterMap *out)
 {
