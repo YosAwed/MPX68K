@@ -121,6 +121,7 @@ static void test_cpu(void)
     static const u32 tst_sp[]   = { 0x4a39, 0x00eb, 0x0000 };            /* tst.b $EB0000          */
     static const u32 move_pcg[] = { 0x33fc, 0x1234, 0x00eb, 0x8000 };    /* move.w #$1234,$EB8000  */
     static const u32 move_bg[]  = { 0x33fc, 0x0001, 0x00eb, 0x0808 };    /* move.w #1,$EB0808      */
+    static const u32 move_l_edge[] = { 0x23fc, 0x0000, 0x0123, 0x00eb, 0x07fe }; /* move.l #$123,$EB07FE */
     u32 sp;
 
     CHECK(run(R20_1024x848, tst_sp, 3), "1024x848: reading $EB0000 is a bus error");
@@ -132,6 +133,11 @@ static void test_cpu(void)
     CHECK(bg_writes == 0, "640x480: PCG was not written");
 
     CHECK(run(R20_768x512, tst_sp, 3), "768x512: reading $EB0000 is a bus error");
+
+    /* The first word faults; the 68000 aborts the instruction, so the second
+     * word never reaches the BG register at $EB0800. */
+    CHECK(run(R20_1024x848, move_l_edge, 5), "1024x848: MOVE.L to $EB07FE is a bus error");
+    CHECK(bg_writes == 0, "1024x848: the faulting MOVE.L does not write $EB0800");
 
     CHECK(!run(R20_1024x848, move_bg, 4), "1024x848: BG register write runs on");
     CHECK(bg_writes == 2 && bg_last_adr == 0xeb0809, "1024x848: BG register reached the controller");

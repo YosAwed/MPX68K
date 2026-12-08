@@ -127,7 +127,8 @@ rowloop:
         bsr     okbe
 
 | expected: undecoded = (R20 & $12) == $12
-|           _SP_INIT faults when undecoded and R20 bits 4-0 != %10110
+|           _SP_INIT faults when undecoded and R20 bits 4-0 != %10110,
+|           and returns -1 (refused) when R20 bits 4-0 == %10110
 |           $EB0000/$EB8000 fault when undecoded; $EB0808 never faults
         move.w  4(%a3),%d0
         andi.w  #0x12,%d0
@@ -152,6 +153,14 @@ rowloop:
         tst.b   9(%a3)
         sne     %d0
         or.b    %d0,%d6
+        tst.b   %d4                     | undecoded but _SP_INIT should not
+        beq.s   6f                      | fault: IOCS refused, so d0 = -1
+        tst.b   %d5
+        bne.s   6f
+        cmpi.l  #-1,10(%a3)
+        sne     %d0
+        or.b    %d0,%d6
+6:
 
         moveq   #59,%d1
         bsr     locate
