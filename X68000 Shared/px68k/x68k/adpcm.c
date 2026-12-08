@@ -355,7 +355,7 @@ void FASTCALL ADPCM_Write(DWORD adr, BYTE data)
 			ADPCM_RdPtr = ADPCM_WrPtr;
 		} else if ( data&2 ) {
 			// Decoder state is reset only when starting from a stopped
-			// state (matching the macOS core). Resetting it on every PLAY ST
+			// state (MAME okim6258 semantics). Resetting it on every PLAY ST
 			// write, including mid-playback retriggers by PCM8A, made the
 			// decoder jump to the centre value while PCM8A's encoder kept
 			// its state, which was audible as clicks at sample starts.
