@@ -8,6 +8,7 @@
 #include "adpcm.h"
 #include "bg.h"
 #include "crtc.h"
+#include "crtc_timing.h"
 #include "dmac.h"
 #include "fdc.h"
 #include "gvram.h"
@@ -43,6 +44,8 @@ static void wm_e82(DWORD addr, BYTE val);
 static void wm_nop(DWORD addr, BYTE val);
 static void wm_scsi_dummy(DWORD addr, BYTE val);
 static void wm_midi(DWORD addr, BYTE val);
+static void wm_bg(DWORD addr, BYTE val);
+static void wm_dma(DWORD addr, BYTE val);
 
 static BYTE rm_main(DWORD addr);
 static BYTE rm_font(DWORD addr);
@@ -53,6 +56,13 @@ static BYTE rm_e82(DWORD addr);
 static BYTE rm_buserr(DWORD addr);
 static BYTE rm_scsi_dummy(DWORD addr);
 static BYTE rm_midi(DWORD addr);
+static BYTE rm_bg(DWORD addr);
+static BYTE rm_dma(DWORD addr);
+
+// Nonzero while the DMAC, not the CPU, is on the bus. A device that does not
+// answer reports that to the DMAC through BusErrFlag instead of raising the
+// CPU's bus error exception.
+static int s_dma_access = 0;
 
 void cpu_setOPbase24(DWORD addr);
 void Memory_ErrTrace(void);
@@ -77,7 +87,7 @@ BYTE (*MemReadTable[])(DWORD) = {
 	CRTC_Read, rm_e82, DMA_Read, rm_nop, MFP_Read, RTC_Read, rm_nop, SysPort_Read,
 	rm_opm, ADPCM_Read, FDC_Read, SASI_Read, SCC_Read, PIA_Read, IOC_Read, SCSI_Read,
 	SCSI_Read, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_midi,
-	BG_Read, BG_Read, BG_Read, BG_Read, BG_Read, BG_Read, BG_Read, BG_Read,
+	rm_bg, rm_bg, rm_bg, rm_bg, rm_bg, rm_bg, rm_bg, rm_bg,
 	rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr,
 	SRAM_Read, SRAM_Read, SRAM_Read, SRAM_Read, SRAM_Read, SRAM_Read, SRAM_Read, SRAM_Read,
 	rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr,
@@ -113,7 +123,7 @@ void (*MemWriteTable[])(DWORD, BYTE) = {
 	CRTC_Write, wm_e82, DMA_Write, wm_nop, MFP_Write, RTC_Write, wm_nop, SysPort_Write,
 	wm_opm, ADPCM_Write, FDC_Write, SASI_Write, SCC_Write, PIA_Write, IOC_Write, SCSI_Write,
 	SCSI_Write, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_midi,
-	BG_Write, BG_Write, BG_Write, BG_Write, BG_Write, BG_Write, BG_Write, BG_Write,
+	wm_bg, wm_bg, wm_bg, wm_bg, wm_bg, wm_bg, wm_bg, wm_bg,
 	wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr,
 	SRAM_Write, SRAM_Write, SRAM_Write, SRAM_Write, SRAM_Write, SRAM_Write, SRAM_Write, SRAM_Write,
 	wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr,
@@ -488,13 +498,21 @@ Memory_VecPostWriteCheck(DWORD addr)
 /*
  * write function
  */
+static void
+wm_dma(DWORD addr, BYTE val)
+{
+	s_dma_access++;
+	wm_main(addr, val);
+	s_dma_access--;
+}
+
 void 
 dma_writemem24(DWORD addr, BYTE val)
 {
 
 	MemByteAccess = 0;
 
-	wm_main(addr, val);
+	wm_dma(addr, val);
 }
 
 void 
@@ -508,8 +526,8 @@ dma_writemem24_word(DWORD addr, WORD val)
 		return;
 	}
 
-	wm_main(addr, (val >> 8) & 0xff);
-	wm_main(addr + 1, val & 0xff);
+	wm_dma(addr, (val >> 8) & 0xff);
+	wm_dma(addr + 1, val & 0xff);
 }
 
 void 
@@ -523,10 +541,10 @@ dma_writemem24_dword(DWORD addr, DWORD val)
 		return;
 	}
 
-	wm_main(addr, (val >> 24) & 0xff);
-	wm_main(addr + 1, (val >> 16) & 0xff);
-	wm_main(addr + 2, (val >> 8) & 0xff);
-	wm_main(addr + 3, val & 0xff);
+	wm_dma(addr, (val >> 24) & 0xff);
+	wm_dma(addr + 1, (val >> 16) & 0xff);
+	wm_dma(addr + 2, (val >> 8) & 0xff);
+	wm_dma(addr + 3, val & 0xff);
 }
 
 void 
@@ -691,7 +709,7 @@ BYTE
 dma_readmem24(DWORD addr)
 {
 
-	return rm_main(addr);
+	return rm_dma(addr);
 }
 
 WORD 
@@ -704,8 +722,8 @@ dma_readmem24_word(DWORD addr)
 		return 0;
 	}
 
-	v = rm_main(addr++) << 8;
-	v |= rm_main(addr);
+	v = rm_dma(addr++) << 8;
+	v |= rm_dma(addr);
 	return v;
 }
 
@@ -719,10 +737,10 @@ dma_readmem24_dword(DWORD addr)
 		return 0;
 	}
 
-	v = rm_main(addr++) << 24;
-	v |= rm_main(addr++) << 16;
-	v |= rm_main(addr++) << 8;
-	v |= rm_main(addr);
+	v = rm_dma(addr++) << 24;
+	v |= rm_dma(addr++) << 16;
+	v |= rm_dma(addr++) << 8;
+	v |= rm_dma(addr);
 	return v;
 }
 
@@ -938,6 +956,58 @@ wm_midi(DWORD addr, BYTE val)
 #endif
 	(void)addr;
 	(void)val;
+}
+
+// $EB0000-$EBFFFF, the sprite controller. In the CRT modes where it is not
+// decoded (CrtcTiming_SpriteAreaDecoded) nothing answers: the CPU takes a bus
+// error exception, and a DMA transfer ends with a bus error in the DMAC.
+// The emulator's own BG_Write calls (BG_Init) reach the controller directly
+// and are not affected.
+static BYTE
+rm_dma(DWORD addr)
+{
+	BYTE v;
+
+	s_dma_access++;
+	v = rm_main(addr);
+	s_dma_access--;
+	return v;
+}
+
+static BYTE
+rm_bg(DWORD addr)
+{
+	if (!CrtcTiming_SpriteAreaDecoded(CRTC_Regs[0x29], addr)) {
+		if (s_dma_access) {
+			BusErrFlag = 1;
+			BusErrAdr = addr;
+		}
+#if defined(HAVE_C68K)
+		else {
+			C68k_Bus_Error(&C68K, addr);
+		}
+#endif
+		return 0xff;
+	}
+	return BG_Read(addr);
+}
+
+static void
+wm_bg(DWORD addr, BYTE val)
+{
+	if (!CrtcTiming_SpriteAreaDecoded(CRTC_Regs[0x29], addr)) {
+		if (s_dma_access) {
+			BusErrFlag = 2;
+			BusErrAdr = addr;
+		}
+#if defined(HAVE_C68K)
+		else {
+			C68k_Bus_Error(&C68K, addr);
+		}
+#endif
+		return;
+	}
+	BG_Write(addr, val);
 }
 
 // Dummy write for SCSI-related address range (0xea2000-0xeaffff)
