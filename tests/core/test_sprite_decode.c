@@ -35,13 +35,15 @@ static int bg_reads, bg_writes;
 static DWORD bg_last_adr;
 BYTE FASTCALL BG_Read(DWORD adr) { bg_reads++; bg_last_adr = adr; return 0x5a; }
 void FASTCALL BG_Write(DWORD adr, BYTE data) { (void)data; bg_writes++; bg_last_adr = adr; }
+static int pal_writes;
+void FASTCALL Pal_Write(DWORD adr, BYTE data) { (void)adr; (void)data; pal_writes++; }
 
 #define RD(n) BYTE FASTCALL n(DWORD a) { (void)a; return 0xff; }
 #define WR(n) void FASTCALL n(DWORD a, BYTE d) { (void)a; (void)d; }
 RD(ADPCM_Read) WR(ADPCM_Write) RD(CRTC_Read) WR(CRTC_Write) RD(DMA_Read) WR(DMA_Write)
 RD(FDC_Read) WR(FDC_Write) RD(GVRAM_Read) WR(GVRAM_Write) RD(IOC_Read) WR(IOC_Write)
 RD(MFP_Read) WR(MFP_Write) RD(MIDI_Read) WR(MIDI_Write) RD(PIA_Read) WR(PIA_Write)
-RD(Pal_Read) WR(Pal_Write) RD(RTC_Read) WR(RTC_Write) RD(SASI_Read) WR(SASI_Write)
+RD(Pal_Read) RD(RTC_Read) WR(RTC_Write) RD(SASI_Read) WR(SASI_Write)
 RD(SCC_Read) WR(SCC_Write) RD(SCSI_Read) WR(SCSI_Write) RD(SRAM_Read) WR(SRAM_Write)
 RD(SysPort_Read) WR(SysPort_Write) RD(TVRAM_Read) WR(TVRAM_Write)
 RD(VCtrl_Read) WR(VCtrl_Write)
@@ -85,6 +87,7 @@ static int run(BYTE r20, const u32 *words, int n)
     CRTC_Regs[0x29] = r20;
     bg_reads = bg_writes = 0;
     bg_last_adr = 0;
+    pal_writes = 0;
     C68k_Reset(&C68K);
     C68k_Exec(&C68K, 200);
     return C68k_Get_DReg(&C68K, 0) == 0xffffffff;
@@ -149,6 +152,27 @@ static void test_cpu(void)
     CHECK(bg_writes == 2, "256x256: PCG was written");
 }
 
+/* The cycles a faulting instruction would run after the fault are dropped
+ * whatever they address, not only in the sprite area. */
+static void test_abort(void)
+{
+    static const u32 sp_to_pal[]  = { 0x33f9, 0x00eb, 0x0000, 0x00e8, 0x2000 }; /* move.w $EB0000,$E82000 */
+    static const u32 sp_to_ram[]  = { 0x33f9, 0x00eb, 0x0000, 0x0000, 0x1000 }; /* move.w $EB0000,$1000   */
+    static const u32 midi_to_pal[] = { 0x33f9, 0x00ea, 0xfa10, 0x00e8, 0x2000 }; /* move.w $EAFA10,$E82000 */
+
+    CHECK(run(R20_1024x848, sp_to_pal, 5), "abort: MOVE.W $EB0000,$E82000 is a bus error");
+    CHECK(pal_writes == 0, "abort: the palette is not written after the faulting read");
+
+    CHECK(run(R20_1024x848, sp_to_ram, 5), "abort: MOVE.W $EB0000,$1000 is a bus error");
+    CHECK(peek16(0x1000) == 0, "abort: RAM is not written after the faulting read");
+
+    CHECK(run(R20_512x512, midi_to_pal, 5), "abort: reading the absent second MIDI board is a bus error");
+    CHECK(pal_writes == 0, "abort: the palette is not written after the MIDI fault");
+
+    CHECK(!run(R20_512x512, sp_to_pal, 5), "abort: decoded MOVE.W $EB0000,$E82000 runs on");
+    CHECK(pal_writes == 2, "abort: decoded MOVE.W writes the palette");
+}
+
 /* A DMA transfer that touches the area ends in the DMAC (BusErrFlag), not in
  * the CPU's exception. */
 static void test_dma(void)
@@ -181,6 +205,7 @@ int main(void)
 
     test_predicate();
     test_cpu();
+    test_abort();
     test_dma();
 
     if (failures) {
