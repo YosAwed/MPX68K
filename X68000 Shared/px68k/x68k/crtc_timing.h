@@ -59,6 +59,16 @@ typedef struct {
 // Decode the scan structure directly from R20.
 CrtcScanMode CrtcTiming_DecodeScanMode(BYTE r20);
 
+// Whether the sprite controller answers an access to addr ($EBxxxx) with R20
+// (low byte) as it is. When R20 bits 4-0 are %1??1? (HF=1 and HRES bit1 set:
+// 768x512, 1024x848, 640x480 and the like) the sprite registers
+// ($EB0000-$EB07FF) and the PCG/BG area ($EB8000-$EBFFFF) are not decoded,
+// and the access is a bus error. IOCS only treats %10110 (modes 16/17) as
+// "no sprites", so _SP_INIT in mode 18 or 19 runs into this on real
+// hardware (STUDIO KAMADA, X68000 bugs, ROM #19). The BG control registers
+// at $EB0800 are outside the ranges that note names and stay decoded.
+int CrtcTiming_SpriteAreaDecoded(BYTE r20, DWORD addr);
+
 // Map one physical display raster to the row rendered for this field.
 // Interlace updates one parity of a persistent woven buffer per field.
 void CrtcTiming_MapRaster(CrtcScanMode mode, int raster_offset,

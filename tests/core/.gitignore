@@ -22,3 +22,4 @@ _test_image.d88
 test_c68k_ops
 test_c68k_singlestep
 680x0/
+test_sprite_decode
