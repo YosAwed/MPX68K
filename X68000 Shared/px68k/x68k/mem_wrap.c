@@ -64,6 +64,24 @@ static BYTE rm_dma(DWORD addr);
 // CPU's bus error exception.
 static int s_dma_access = 0;
 
+// The 68000 aborts an instruction at the bus cycle that faults, but c68k
+// raises the exception only once the instruction ends (C68K.BusError), so the
+// rest of that instruction's bus cycles would still run: MOVE.L to $EB07FE
+// faulted on its first word and then wrote $EB0800, and MOVE.W $EB0000,<ea>
+// wrote $FFFF to <ea>. While a CPU bus error is pending, the cpu_* entry
+// points drop every access instead: reads return all ones, writes are lost.
+// DMA (dma_*) and the exception frame (pushed after BusError is cleared) are
+// not affected.
+static int
+cpu_cycle_aborted(void)
+{
+#if defined(HAVE_C68K)
+	return C68K.BusError != 0;
+#else
+	return 0;
+#endif
+}
+
 void cpu_setOPbase24(DWORD addr);
 void Memory_ErrTrace(void);
 static int s_adr_error_detail_count = 0;
@@ -552,6 +570,8 @@ cpu_writemem24(DWORD addr, BYTE val)
 {
 
 	MemByteAccess = 0;
+	if (cpu_cycle_aborted())
+		return;
 	BusErrFlag = 0;
 
 	wm_cnt(addr, val);
@@ -571,6 +591,8 @@ cpu_writemem24_word(DWORD addr, WORD val)
 		AdrError(addr, val);
 		return;
 	}
+	if (cpu_cycle_aborted())
+		return;
 
 	BusErrFlag = 0;
 
@@ -593,6 +615,8 @@ cpu_writemem24_dword(DWORD addr, DWORD val)
 		AdrError(addr, val);
 		return;
 	}
+	if (cpu_cycle_aborted())
+		return;
 
 	BusErrFlag = 0;
 
@@ -749,6 +773,8 @@ cpu_readmem24(DWORD addr)
 {
 	BYTE v;
 
+	if (cpu_cycle_aborted())
+		return 0xff;
 	BusErrFlag = 0;
 	BusErrAdr = 0;
 
@@ -773,6 +799,8 @@ cpu_readmem24_word(DWORD addr)
 		AdrError(addr, 0);
 		return 0;
 	}
+	if (cpu_cycle_aborted())
+		return 0xffff;
 
 	BusErrFlag = 0;
 	BusErrAdr = 0;
@@ -802,6 +830,8 @@ cpu_readmem24_dword(DWORD addr)
 		p6logd("func = %s addr = %x\n", __func__, addr);
 		return 0;
 	}
+	if (cpu_cycle_aborted())
+		return 0xffffffff;
 
 	BusErrFlag = 0;
 	BusErrAdr = 0;
@@ -963,20 +993,8 @@ wm_midi(DWORD addr, BYTE val)
 // error exception, and a DMA transfer ends with a bus error in the DMAC.
 // The emulator's own BG_Write calls (BG_Init) reach the controller directly
 // and are not affected.
-//
-// The core raises the exception only once the instruction ends, so the rest
-// of a faulting instruction's bus cycles would still reach the controller
-// (MOVE.L to $EB07FE faults on its first word, then writes $EB0800). The
-// 68000 aborts the instruction at the fault, so those cycles are dropped.
-static int
-bg_cpu_cycle_aborted(void)
-{
-#if defined(HAVE_C68K)
-	return !s_dma_access && C68K.BusError;
-#else
-	return 0;
-#endif
-}
+// The rest of a faulting instruction's cycles are dropped in the cpu_* entry
+// points (cpu_cycle_aborted).
 
 static BYTE
 rm_dma(DWORD addr)
@@ -992,8 +1010,6 @@ rm_dma(DWORD addr)
 static BYTE
 rm_bg(DWORD addr)
 {
-	if (bg_cpu_cycle_aborted())
-		return 0xff;
 	if (!CrtcTiming_SpriteAreaDecoded(CRTC_Regs[0x29], addr)) {
 		if (s_dma_access) {
 			BusErrFlag = 1;
@@ -1012,8 +1028,6 @@ rm_bg(DWORD addr)
 static void
 wm_bg(DWORD addr, BYTE val)
 {
-	if (bg_cpu_cycle_aborted())
-		return;
 	if (!CrtcTiming_SpriteAreaDecoded(CRTC_Regs[0x29], addr)) {
 		if (s_dma_access) {
 			BusErrFlag = 2;
