@@ -482,6 +482,33 @@ static void check_block_driver_two_units(void)
 	CHECK(dev_read(1, FAT_SEC) == 0 &&
 	      g_ram[DEV_BUF + 3] == 0x03 && g_ram[DEV_BUF + 4] == 0xF0 && g_ram[DEV_BUF + 5] == 0xFF,
 	      "unit 1: ID 2's FAT reads back packed to 12 bits");
+	/* Writing the packed FAT12 sector back (with a new cluster 4 -> 5 -> EOF chain)
+	 * must store big-endian FAT16 entries without corrupting existing links or ROOT_SEC. */
+	{
+		BYTE saved_root[PSEC];
+		const BYTE *fat2;
+		memcpy(saved_root, part_sector(2, ROOT_SEC), PSEC);
+		g_ram[DEV_BUF + 6] = 0x05;
+		g_ram[DEV_BUF + 7] = 0xF0;
+		g_ram[DEV_BUF + 8] = 0xFF;
+		CHECK(dev_request(1, 8, DEV_BUF, 1, FAT_SEC) == 0,
+		      "unit 1: WRITE of FAT12 sector succeeds");
+		fat2 = part_sector(2, FAT_SEC);
+		CHECK(fat2[0] == 0xFF && fat2[1] == 0xF7 &&
+		      fat2[2] == 0xFF && fat2[3] == 0xFF &&
+		      fat2[4] == 0x00 && fat2[5] == 0x03 &&
+		      fat2[6] == 0xFF && fat2[7] == 0xFF &&
+		      fat2[8] == 0x00 && fat2[9] == 0x05 &&
+		      fat2[10] == 0xFF && fat2[11] == 0xFF,
+		      "unit 1: FAT12 write converts back to big-endian FAT16 cluster links");
+		CHECK(memcmp(part_sector(2, ROOT_SEC), saved_root, PSEC) == 0,
+		      "unit 1: FAT12 write does not overwrite adjacent sectors");
+		CHECK(dev_read(1, FAT_SEC) == 0 &&
+		      g_ram[DEV_BUF + 3] == 0x03 && g_ram[DEV_BUF + 4] == 0xF0 && g_ram[DEV_BUF + 5] == 0xFF &&
+		      g_ram[DEV_BUF + 6] == 0x05 && g_ram[DEV_BUF + 7] == 0xF0 && g_ram[DEV_BUF + 8] == 0xFF,
+		      "unit 1: reading FAT back retains cluster 2 -> 3 and cluster 4 -> 5 -> EOF");
+		SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(2));
+	}
 
 	CHECK(dev_read(1, 7) == 0 && memcmp(g_ram + DEV_BUF, part_sector(2, 7), PSEC) == 0,
 	      "READ on unit 1 returns ID 2's partition sector 7");
@@ -604,6 +631,56 @@ int main(void)
 	CHECK(select_id(0) == 0, "SELECT of ID 0 answers");
 	read10(12, 1);
 	CHECK(datain(BLOCK) == 0 && ram_holds_block(BUF, 0, 12), "READ(10) after SELECT ID 0 reads ID 0 LBA 12");
+
+	/* Ejecting a selected data target before DATAOUT/DATAIN must fail without touching ID 0. */
+	for (int slot = 0; slot < HDD_IMAGE_SLOTS; slot++) SASI_ClearDirtyFlag(slot);
+	CHECK(select_id(4) == 0, "SELECT of ID 4 before eject answers");
+	write10(2, 1);
+	g_mounted[4] = 0;
+	memset(g_ram + BUF, 0xEE, BLOCK);
+	CHECK(dataout(BLOCK) == NO_DEVICE &&
+	      s_disk_image_buffer[HDD_BUFFER_INDEX(0)][2 * BLOCK] == 'B' &&
+	      !SASI_IsDirty(0),
+	      "DATAOUT after ejecting selected ID 4 fails without writing or dirtying ID 0");
+	CHECK(datain(BLOCK) == NO_DEVICE,
+	      "DATAIN after ejecting selected ID 4 fails instead of falling back to ID 0");
+	g_mounted[4] = 1;
+
+	/* A 1024-byte-block data target uses 1024-byte blocks across CDB READ CAPACITY / READ(10) / WRITE(10). */
+	{
+		const DWORD blk1024 = 1024;
+		const DWORD nblocks = 16;
+		BYTE *img = SASI_HDDReplaceBuffer(SCSI_TARGET_SLOT(1), (long)(nblocks * blk1024));
+		BYTE cdb[10] = { 0x25 };
+		memset(img, 0, nblocks * blk1024);
+		memcpy(img, "X68SCSI1", 8);
+		img[8] = 0x04;
+		img[9] = 0x00;  /* 1024 bytes/block */
+		img[1 * blk1024] = 0xA1;
+		img[1 * blk1024 + 512] = 0xA2;
+		img[512] = 0x55;  /* must NOT be read for LBA 1 */
+		g_mounted[1] = 1;
+		SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(1));
+		SASI_ClearDirtyFlag(0);
+
+		CHECK(select_id(1) == 0, "SELECT of 1024B-block ID 1 answers");
+		cmdout(cdb, 10);
+		CHECK(datain(8) == 0 && be32(BUF) == nblocks - 1 && be32(BUF + 4) == blk1024,
+		      "CDB READ CAPACITY on 1024B-block ID 1 reports 1024-byte blocks and matching last LBA");
+		read10(1, 1);
+		memset(g_ram + BUF, 0, blk1024);
+		CHECK(datain(blk1024) == 0 && g_ram[BUF] == 0xA1 && g_ram[BUF + 512] == 0xA2,
+		      "CDB READ(10) LBA 1 on 1024B-block ID 1 reads byte offset 1024, not 512");
+		write10(2, 1);
+		memset(g_ram + BUF, 0x7E, blk1024);
+		CHECK(dataout(blk1024) == 0 &&
+		      img[2 * blk1024] == 0x7E && img[2 * blk1024 + 1023] == 0x7E &&
+		      img[1 * blk1024] == 0xA1 &&
+		      SASI_IsDirty(SCSI_TARGET_SLOT(1)) && !SASI_IsDirty(0),
+		      "CDB WRITE(10) LBA 2 on 1024B-block ID 1 writes byte offset 2048");
+		SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(1));
+		mount(1, 32 + 16 * 1);
+	}
 
 	/* An ejected data disk stops answering. */
 	g_mounted[2] = 0;

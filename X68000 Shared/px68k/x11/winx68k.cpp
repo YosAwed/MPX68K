@@ -174,16 +174,27 @@ WinX68k_ClearSCSIImageState(void)
 	g_scsi_path[0][0] = '\0';
 }
 
-// IDs 1-6 exist only on the SCSI image bus.
-static void
+// IDs 1-6 exist only on the SCSI image bus. Save pending writes before
+// unbinding; if a slot cannot be saved, keep its mount and binding intact.
+static int
 WinX68k_EjectSCSIDataTargets(void)
 {
+	int allEjected = 1;
 	for (int id = 1; id < SCSI_IMAGE_IDS; id++) {
 		if (WinX68k_SCSIMounted(id)) {
+			int slot = SCSI_TARGET_SLOT(id);
+			int saveRes = SASI_HDDSave(slot);
+			if (saveRes == SASI_HDD_SAVE_FAILED || saveRes == SASI_HDD_SAVE_UNBOUND) {
+				printf("WinX68k_EjectSCSIDataTargets: failed to save SCSI ID %d (slot %d) - keeping mounted\n", id, slot);
+				allEjected = 0;
+				continue;
+			}
 			g_scsi_path[id][0] = '\0';
-			SASI_HDDUnbind(SCSI_TARGET_SLOT(id));
+			SASI_HDDUnbind(slot);
+			SASI_ClearDirtyFlag(slot);
 		}
 	}
+	return allEjected;
 }
 
 static DWORD
@@ -1791,17 +1802,6 @@ const char* X68000_SCSI_GetImagePath(int host, int id)
 	return NULL;
 }
 
-// The image buffer of SCSI ID id: the old image's pending writes are saved
-// and it is unbound from its file before the next image is read in. NULL
-// (load refused, old image kept) when those writes cannot be saved.
-BYTE* X68000_SCSI_GetImageBufferPointer(int id, long size)
-{
-	if (!WinX68k_IsSCSIImageID(0, id)) {
-		return NULL;
-	}
-	return SASI_HDDReplaceBuffer(SCSI_TARGET_SLOT(id), size);
-}
-
 // IDs 1-6 are data disks next to the ID 0 boot disk: they need the SCSI
 // image bus and leave the bus mode, the boot and the SASI mirror to ID 0.
 static int WinX68k_MountSCSIDataTarget(int id, const char* path)
@@ -1822,9 +1822,12 @@ static int WinX68k_MountSCSIDataTarget(int id, const char* path)
 			return 0;
 		}
 	}
+	if (!SASI_HDDBind(slot, path)) {
+		printf("X68000_SCSI_Mount: ID %d could not bind %s\n", id, path);
+		return 0;
+	}
 	strncpy(g_scsi_path[id], path, MAX_PATH - 1);
 	g_scsi_path[id][MAX_PATH - 1] = '\0';
-	SASI_HDDBind(slot, path);
 	return 1;
 }
 
@@ -1869,8 +1872,43 @@ int X68000_SCSI_Eject(int host, int id)
 		return 0;
 	}
 	if (id != 0) {
+		int slot = SCSI_TARGET_SLOT(id);
+		if (WinX68k_SCSIMounted(id)) {
+			int saveRes = SASI_HDDSave(slot);
+			if (saveRes == SASI_HDD_SAVE_FAILED || saveRes == SASI_HDD_SAVE_UNBOUND) {
+				printf("X68000_SCSI_Eject: failed to save SCSI ID %d (slot %d) - keeping mounted\n", id, slot);
+				return 0;
+			}
+		}
 		g_scsi_path[id][0] = '\0';
-		SASI_HDDUnbind(SCSI_TARGET_SLOT(id));
+		SASI_HDDUnbind(slot);
+		SASI_ClearDirtyFlag(slot);
+		return 1;
+	}
+
+	if (WinX68k_SCSIMounted(0)) {
+		int saveRes = SASI_HDDSave(0);
+		if (saveRes == SASI_HDD_SAVE_FAILED || saveRes == SASI_HDD_SAVE_UNBOUND) {
+			printf("X68000_SCSI_Eject: failed to save SCSI ID 0 - keeping mounted\n");
+			return 0;
+		}
+	}
+	WinX68k_ClearSCSIImageState();
+	SCSI_InvalidateTransferCache();
+	X68000_EjectHDD(0);
+	return 1;
+}
+
+int X68000_SCSI_EjectDiscard(int host, int id)
+{
+	if (!WinX68k_IsSCSIImageID(host, id)) {
+		return 0;
+	}
+	if (id != 0) {
+		int slot = SCSI_TARGET_SLOT(id);
+		g_scsi_path[id][0] = '\0';
+		SASI_HDDUnbind(slot);
+		SASI_ClearDirtyFlag(slot);
 		return 1;
 	}
 
@@ -1884,6 +1922,18 @@ int X68000_SCSIU_Connect(void)
 {
 	if (!SCSIU_InitBridge()) {
 		return 0;
+	}
+	// Save all mounted SCSI image targets before ejecting any of them.
+	for (int id = 0; id < SCSI_IMAGE_IDS; id++) {
+		if (WinX68k_SCSIMounted(id)) {
+			int slot = SCSI_TARGET_SLOT(id);
+			int saveRes = SASI_HDDSave(slot);
+			if (saveRes == SASI_HDD_SAVE_FAILED || saveRes == SASI_HDD_SAVE_UNBOUND) {
+				printf("X68000_SCSIU_Connect: failed to save SCSI ID %d (slot %d) - aborting connect\n", id, slot);
+				SCSIU_StopBridge();
+				return 0;
+			}
+		}
 	}
 	if (g_storage_bus_mode == 0) {
 		WinX68k_SaveSASI_SRAM();

@@ -42,9 +42,11 @@ public struct DiskMountState: Codable {
     let fddStates: [FDDState]
     let hddStates: [HDDState]
     let sessionId: UUID
+    let storageBusMode: Int?
 
     static var anyHDDMounted: Bool {
-        return (0..<usableHDDSlots).contains { X68000_IsHDDReady($0) != 0 }
+        return (0..<usableHDDSlots).contains { X68000_IsHDDReady($0) != 0 } ||
+               scsiDataTargetIDs.contains { X68000_SCSI_IsMounted(0, Int32($0)) != 0 }
     }
 
     /// SCSI IDs 1-6: data disks next to the SCSI ID 0 boot disk (HD0).
@@ -120,15 +122,16 @@ public struct DiskMountState: Codable {
         }
     }
 
-    init(timestamp: Date, fddStates: [FDDState], hddStates: [HDDState], sessionId: UUID) {
+    init(timestamp: Date, fddStates: [FDDState], hddStates: [HDDState], sessionId: UUID, storageBusMode: Int? = nil) {
         self.timestamp = timestamp
         self.fddStates = fddStates
         self.hddStates = hddStates
         self.sessionId = sessionId
+        self.storageBusMode = storageBusMode
     }
 
     private enum CodingKeys: String, CodingKey {
-        case timestamp, fddStates, hddStates, hddState, sessionId
+        case timestamp, fddStates, hddStates, hddState, sessionId, storageBusMode
     }
 
     // States saved before multi-slot support hold a single hddState: HD0.
@@ -137,6 +140,7 @@ public struct DiskMountState: Codable {
         timestamp = try c.decode(Date.self, forKey: .timestamp)
         fddStates = try c.decode([FDDState].self, forKey: .fddStates)
         sessionId = try c.decode(UUID.self, forKey: .sessionId)
+        storageBusMode = try c.decodeIfPresent(Int.self, forKey: .storageBusMode)
         if let states = try c.decodeIfPresent([HDDState].self, forKey: .hddStates) {
             hddStates = states
         } else if let legacy = try c.decodeIfPresent(HDDState.self, forKey: .hddState) {
@@ -152,6 +156,7 @@ public struct DiskMountState: Codable {
         try c.encode(fddStates, forKey: .fddStates)
         try c.encode(hddStates, forKey: .hddStates)
         try c.encode(sessionId, forKey: .sessionId)
+        try c.encodeIfPresent(storageBusMode, forKey: .storageBusMode)
     }
 }
 
@@ -501,7 +506,8 @@ public class DiskStateManager {
             timestamp: Date(),
             fddStates: fddStates,
             hddStates: hddStates,
-            sessionId: UUID()
+            sessionId: UUID(),
+            storageBusMode: Int(X68000_GetStorageBusMode())
         )
     }
     
@@ -522,13 +528,21 @@ public class DiskStateManager {
             }
         }
         
-        // HDD状態の復元。HD0を先に戻す: 拡張子でバスモードが決まるため。
-        for hddState in restorableHDDStates(state) {
+        // HDD状態の復元。保存時のバスモードを復元してから HD0 を先に戻す。
+        let hddStates = restorableHDDStates(state)
+        let hasSavedSCSIDataTargets = hddStates.contains { DiskMountState.scsiDataTargetID(hddSlot: $0.slot) != nil }
+        if !hddStates.isEmpty && (state.storageBusMode == 1 || (state.storageBusMode == nil && hasSavedSCSIDataTargets)) {
+            X68000_SetStorageBusMode(1)
+            #if os(macOS)
+            UserDefaults.standard.set(1, forKey: "StorageBusMode")
+            #endif
+        }
+        for hddState in hddStates {
             if !busAcceptsRestore(hddState) {
                 continue
             }
             totalCount += 1
-            if restoreHDDState(hddState) {
+            if restoreHDDState(hddState, savedBusMode: state.storageBusMode, hasSavedSCSIDataTargets: hasSavedSCSIDataTargets) {
                 successCount += 1
             }
         }
@@ -569,7 +583,16 @@ public class DiskStateManager {
             return
         }
 
+        let hasSavedSCSIDataTargets = hddStates.contains { DiskMountState.scsiDataTargetID(hddSlot: $0.slot) != nil }
+        if state.storageBusMode == 1 || (state.storageBusMode == nil && hasSavedSCSIDataTargets) {
+            X68000_SetStorageBusMode(1)
+            #if os(macOS)
+            UserDefaults.standard.set(1, forKey: "StorageBusMode")
+            #endif
+        }
+
         let fddSuccessCount = successCount
+        let savedBusMode = state.storageBusMode
         let startBusGeneration = GameScene.storageBusTransitionGeneration
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else {
@@ -625,7 +648,10 @@ public class DiskStateManager {
                     }
                     finalTotalCount += 1
                     if let staged = staged,
-                       self.commitStagedHDDRestore(staged, hddState: hddState) {
+                       self.commitStagedHDDRestore(staged,
+                                                   hddState: hddState,
+                                                   savedBusMode: savedBusMode,
+                                                   hasSavedSCSIDataTargets: hasSavedSCSIDataTargets) {
                         finalSuccessCount += 1
                     } else if staged == nil {
                         prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
@@ -726,7 +752,9 @@ public class DiskStateManager {
     }
 
     // HDD状態の復元（同期）
-    private func restoreHDDState(_ hddState: DiskMountState.HDDState) -> Bool {
+    private func restoreHDDState(_ hddState: DiskMountState.HDDState,
+                                 savedBusMode: Int? = nil,
+                                 hasSavedSCSIDataTargets: Bool = false) -> Bool {
         guard let prepared = prepareHDDRestore(hddState) else {
             return false
         }
@@ -734,7 +762,10 @@ public class DiskStateManager {
             prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
             return false
         }
-        return commitStagedHDDRestore(staged, hddState: hddState)
+        return commitStagedHDDRestore(staged,
+                                      hddState: hddState,
+                                      savedBusMode: savedBusMode,
+                                      hasSavedSCSIDataTargets: hasSavedSCSIDataTargets)
     }
 
     private func stageHDDRestore(_ prepared: PreparedHDDRestore) -> StagedHDDRestore? {
@@ -778,9 +809,15 @@ public class DiskStateManager {
         }
     }
 
-    private func commitStagedHDDRestore(_ staged: StagedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
+    private func commitStagedHDDRestore(_ staged: StagedHDDRestore,
+                                        hddState: DiskMountState.HDDState,
+                                        savedBusMode: Int?,
+                                        hasSavedSCSIDataTargets: Bool) -> Bool {
         let prepared = staged.prepared
-        guard commitStagedHDDImage(staged, hddState: hddState) else {
+        guard commitStagedHDDImage(staged,
+                                   hddState: hddState,
+                                   savedBusMode: savedBusMode,
+                                   hasSavedSCSIDataTargets: hasSavedSCSIDataTargets) else {
             prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
             return false
         }
@@ -794,7 +831,10 @@ public class DiskStateManager {
         return true
     }
 
-    private func commitStagedHDDImage(_ staged: StagedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
+    private func commitStagedHDDImage(_ staged: StagedHDDRestore,
+                                      hddState: DiskMountState.HDDState,
+                                      savedBusMode: Int?,
+                                      hasSavedSCSIDataTargets: Bool) -> Bool {
         let prepared = staged.prepared
         let owningSlot = X68000_HDDFindOwningSlot(hddState.slot, prepared.filePath)
         if owningSlot >= 0 {
@@ -822,7 +862,7 @@ public class DiskStateManager {
 
         if let id = DiskMountState.scsiDataTargetID(hddSlot: hddState.slot) {
             guard X68000_SCSI_Mount(0, Int32(id), prepared.filePath, 0) != 0 else {
-                _ = X68000_SCSI_Eject(0, Int32(id))
+                _ = X68000_SCSI_EjectDiscard(0, Int32(id))
                 warningLog("Failed to restore SCSI ID \(id): \(prepared.fileName)", category: .fileSystem)
                 return false
             }
@@ -835,7 +875,14 @@ public class DiskStateManager {
             return true
         }
 
-        if extname == "hds" {
+        let restoreAsSCSI: Bool
+        if let savedBusMode = savedBusMode {
+            restoreAsSCSI = (savedBusMode == 1)
+        } else {
+            restoreAsSCSI = (extname == "hds") || hasSavedSCSIDataTargets
+        }
+
+        if restoreAsSCSI {
             X68000_SetStorageBusMode(1)
             let mounted = X68000_SCSI_Mount(0, 0, prepared.filePath, 0) != 0
             if mounted {
@@ -1424,16 +1471,32 @@ class FileSystem {
             debugLog("Ejected FDD drive \(drive)", category: .fileSystem)
         }
         
-        // Eject HDD if mounted
+        // Eject HDD if mounted (save pending writes first; keep mounted on save failure)
         for slot in 0..<DiskMountState.usableHDDSlots where X68000_IsHDDReady(slot) != 0 {
-            infoLog("HDD\(slot) mounted, ejecting...", category: .fileSystem)
-            X68000_EjectHDD(slot)
+            infoLog("HDD\(slot) mounted, saving before eject...", category: .fileSystem)
+            guard X68000_SaveHDDSlot(slot) != 0 else {
+                errorLog("Failed to save HDD\(slot) during clearAllDiskImages; keeping mounted", category: .fileSystem)
+                continue
+            }
+            if slot == 0 && X68000_SCSI_IsMounted(0, 0) != 0 {
+                guard X68000_SCSI_Eject(0, 0) != 0 else {
+                    errorLog("Failed to eject SCSI ID 0 during clearAllDiskImages; keeping mounted", category: .fileSystem)
+                    continue
+                }
+            } else {
+                X68000_EjectHDD(slot)
+            }
             DiskStateManager.shared.recordHDDEject(slot: slot)
         }
         for id in DiskMountState.scsiDataTargetIDs where X68000_SCSI_IsMounted(0, Int32(id)) != 0 {
-            infoLog("SCSI ID \(id) mounted, ejecting...", category: .fileSystem)
-            _ = X68000_SCSI_Eject(0, Int32(id))
-            DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
+            let slot = DiskMountState.hddSlot(scsiID: id)
+            infoLog("SCSI ID \(id) mounted, saving before eject...", category: .fileSystem)
+            guard X68000_SaveHDDSlot(slot) != 0,
+                  X68000_SCSI_Eject(0, Int32(id)) != 0 else {
+                errorLog("Failed to save/eject SCSI ID \(id) during clearAllDiskImages; keeping mounted", category: .fileSystem)
+                continue
+            }
+            DiskStateManager.shared.recordHDDEject(slot: slot)
         }
         
         // Save current state after clearing all disks

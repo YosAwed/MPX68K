@@ -250,27 +250,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         }
     }
 
-    private func preloadSCSIImageBuffer(path: String, id: Int = 0) -> Bool {
-        let fileURL = URL(fileURLWithPath: path)
-        guard let fileSize = preloadSCSIImageData(url: fileURL) else {
-            return false
-        }
-
-        guard let p = X68000_SCSI_GetImageBufferPointer(Int32(id), Int(fileSize)) else {
-            errorLog("Failed to get SCSI preload buffer pointer", category: .fileSystem)
-            return false
-        }
-
-        do {
-            try X68Security.streamFileContents(fileURL, to: p, expectedSize: fileSize)
-            return true
-        } catch {
-            errorLog("Failed to stream SCSI image into buffer", error: error, category: .fileSystem)
-            return false
-        }
-    }
-
-    /// Checked before a preload replaces id's buffer: two buffers of one file
+    /// Checked before a mount replaces id's buffer: two buffers of one file
     /// would each save over the other's writes.
     private func refuseSCSIImageMountedElsewhere(url: URL, id: Int) -> Bool {
         guard let other = (0...DiskMountState.scsiDataTargetIDs.upperBound).first(where: {
@@ -405,6 +385,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if refuseSCSIImageMountedElsewhere(url: url, id: id) {
             return
         }
+        let startBusGeneration = GameScene.storageBusTransitionGeneration
+        let slot = DiskMountState.hddSlot(scsiID: id)
         let accessible = url.startAccessingSecurityScopedResource()
         let bookmarkData = try? url.bookmarkData(
             options: .withSecurityScope,
@@ -413,26 +395,66 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         )
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let bufferReady = self?.preloadSCSIImageBuffer(path: url.path, id: id) ?? false
-            if accessible {
-                url.stopAccessingSecurityScopedResource()
+            guard let self = self else {
+                if accessible {
+                    url.stopAccessingSecurityScopedResource()
+                }
+                return
             }
 
+            // Stage into a private buffer on the background queue so a failed
+            // read never disturbs an already-mounted data target.
+            let staged = self.stageSCSIImageBuffer(path: url.path)
+
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                guard bufferReady else {
+                guard GameScene.storageBusTransitionGeneration == startBusGeneration,
+                      self.coreGetStorageBusMode() == .scsi else {
+                    if let staged = staged {
+                        X68000_FreeHDDStagingBuffer(staged.buffer)
+                    }
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("Cancelling stale SCSI(ID\(id)) mount after bus switch: \(url.path)", category: .fileSystem)
+                    return
+                }
+
+                guard let staged = staged else {
+                    if accessible { url.stopAccessingSecurityScopedResource() }
                     warningLog("SCSI(ID\(id)) preload failed for \(url.path)", category: .fileSystem)
                     self.showSCSIMountFailureAlert(url: url,
                                                    reason: "ディスクイメージの読み込みに失敗しました。")
                     return
                 }
+
+                let committed = X68000_CommitHDDImage(
+                    slot,
+                    staged.buffer,
+                    Int(staged.size),
+                    url.path,
+                    staged.identity != nil ? 1 : 0,
+                    staged.identity?.dev ?? 0,
+                    staged.identity?.ino ?? 0
+                ) != 0
+                guard committed else {
+                    X68000_FreeHDDStagingBuffer(staged.buffer)
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("SCSI(ID\(id)) commit refused for \(url.path)", category: .fileSystem)
+                    self.showSCSIMountFailureAlert(url: url,
+                                                   reason: "エミュレータコアがマウントを拒否しました。")
+                    return
+                }
+
                 guard X68000_SCSI_Mount(0, Int32(id), url.path, 0) != 0 else {
+                    if accessible { url.stopAccessingSecurityScopedResource() }
                     warningLog("SCSI(ID\(id)) mount failed for \(url.path)", category: .fileSystem)
                     self.showSCSIMountFailureAlert(url: url,
                                                    reason: "エミュレータコアがマウントを拒否しました。")
                     return
                 }
-                DiskStateManager.shared.recordHDDMount(url, slot: DiskMountState.hddSlot(scsiID: id), bookmarkData: bookmarkData)
+
+                DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
+                if accessible {
+                    DiskStateManager.shared.holdMountedHDDAccess(url, slot: slot)
+                }
                 DiskStateManager.shared.saveCurrentState()
                 NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
                 self.updateMenuOnFileOperation()
@@ -446,13 +468,54 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         return (0...DiskMountState.scsiDataTargetIDs.upperBound).contains { X68000_SCSI_IsMounted(0, Int32($0)) != 0 }
     }
 
-    /// Ejects every SCSI data disk (IDs 1-6); they cannot stay off the SCSI image bus.
-    private func ejectSCSIDataTargets() {
+    /// Saves and ejects every SCSI data disk (IDs 1-6); returns false if any
+    /// slot could not be saved or ejected.
+    @discardableResult
+    private func ejectSCSIDataTargets() -> Bool {
+        var allEjected = true
         for id in DiskMountState.scsiDataTargetIDs where X68000_SCSI_IsMounted(0, Int32(id)) != 0 {
-            if X68000_SCSI_Eject(0, Int32(id)) != 0 {
-                DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
+            let slot = DiskMountState.hddSlot(scsiID: id)
+            if X68000_SaveHDDSlot(slot) != 0 && X68000_SCSI_Eject(0, Int32(id)) != 0 {
+                DiskStateManager.shared.recordHDDEject(slot: slot)
+            } else {
+                errorLog("Failed to save/eject SCSI(ID\(id))", category: .fileSystem)
+                allEjected = false
             }
         }
+        return allEjected
+    }
+
+    /// Saves all pending SCSI HDD writes before ejecting ID 0 and IDs 1-6.
+    /// Keeps mounts intact and alerts the user if saving fails.
+    private func saveAndEjectAllSCSITargets() -> Bool {
+        guard X68000_SaveHDD() != 0 else {
+            errorLog("Failed to save pending SCSI HDD writes before bus switch", category: .fileSystem)
+            showSCSISaveFailureBeforeBusSwitchAlert()
+            return false
+        }
+        if coreGetSCSI0State().ready {
+            guard coreEjectSCSI0() else {
+                errorLog("Failed to eject SCSI(ID0) before bus switch", category: .fileSystem)
+                showSCSISaveFailureBeforeBusSwitchAlert()
+                return false
+            }
+            clearPersistedSCSI0State()
+            DiskStateManager.shared.recordHDDEject(slot: 0)
+        }
+        guard ejectSCSIDataTargets() else {
+            showSCSISaveFailureBeforeBusSwitchAlert()
+            return false
+        }
+        return true
+    }
+
+    private func showSCSISaveFailureBeforeBusSwitchAlert() {
+        let alert = NSAlert()
+        alert.messageText = "SCSI ハードディスクの保存に失敗しました"
+        alert.informativeText = "未保存の変更を保護するため、バスモードの切り替えを中止しました。"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     private func preferredSCSIOpenDirectoryURL() -> URL? {
@@ -2695,22 +2758,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             coreDisconnectSCSIU()
         }
 
-        if currentMode == .scsi && anySCSIImageMounted() {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SASI Mode?"
-            alert.informativeText = "SCSI イメージをアンマウントして SASI に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            if coreGetSCSI0State().ready && coreEjectSCSI0() {
-                clearPersistedSCSI0State()
-                DiskStateManager.shared.recordHDDEject(slot: 0)
+        if currentMode == .scsi {
+            if anySCSIImageMounted() {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SASI Mode?"
+                alert.informativeText = "SCSI イメージを保存・アンマウントして SASI に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
             }
-            ejectSCSIDataTargets()
+            GameScene.storageBusTransitionGeneration &+= 1
+            if anySCSIImageMounted() {
+                guard saveAndEjectAllSCSITargets() else { return }
+            }
+        } else {
+            GameScene.storageBusTransitionGeneration &+= 1
         }
 
-        GameScene.storageBusTransitionGeneration &+= 1
         coreSetStorageBusMode(.sasi)
         UserDefaults.standard.storageBusMode = .sasi
         cachedStorageBusMode = StorageBusMode.sasi.rawValue
@@ -2801,20 +2866,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         guard coreGetStorageBusMode() != .scsiU else { return }
         let currentMode = coreGetStorageBusMode()
 
-        if currentMode == .scsi && anySCSIImageMounted() {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SCSI-U Mode?"
-            alert.informativeText = "SCSI イメージをアンマウントして SCSI-U に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            if coreGetSCSI0State().ready && coreEjectSCSI0() {
-                clearPersistedSCSI0State()
-                DiskStateManager.shared.recordHDDEject(slot: 0)
+        if currentMode == .scsi {
+            if anySCSIImageMounted() {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SCSI-U Mode?"
+                alert.informativeText = "SCSI イメージを保存・アンマウントして SCSI-U に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
             }
-            ejectSCSIDataTargets()
             GameScene.storageBusTransitionGeneration &+= 1
+            if anySCSIImageMounted() {
+                guard saveAndEjectAllSCSITargets() else { return }
+            }
         } else if currentMode == .sasi {
             if !mountedSASISlots().isEmpty {
                 let alert = NSAlert()
@@ -2975,8 +3040,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
 
     @objc func ejectSCSITarget(_ sender: NSMenuItem) {
         let id = sender.tag
-        guard coreGetStorageBusMode() == .scsi, X68000_SCSI_Eject(0, Int32(id)) != 0 else { return }
-        DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
+        guard coreGetStorageBusMode() == .scsi,
+              DiskMountState.scsiDataTargetIDs.contains(id),
+              X68000_SCSI_IsMounted(0, Int32(id)) != 0 else { return }
+        let slot = DiskMountState.hddSlot(scsiID: id)
+        if X68000_SaveHDDSlot(slot) == 0 {
+            errorLog("Failed to save SCSI(ID\(id)) before ejecting", category: .fileSystem)
+            let alert = NSAlert()
+            alert.messageText = "SCSI ID \(id) の変更を保存できませんでした"
+            alert.informativeText = "イメージファイルへの書き戻しに失敗しました。このままイジェクトすると未保存の変更は失われます。"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "キャンセル")
+            alert.addButton(withTitle: "破棄してイジェクト")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            guard X68000_SCSI_EjectDiscard(0, Int32(id)) != 0 else { return }
+        } else {
+            guard X68000_SCSI_Eject(0, Int32(id)) != 0 else { return }
+        }
+        DiskStateManager.shared.recordHDDEject(slot: slot)
         DiskStateManager.shared.saveCurrentState()
         infoLog("SCSI(ID\(id)) image ejected", category: .fileSystem)
         NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
@@ -3016,7 +3097,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     @objc func ejectSCSI0(_ sender: Any?) {
         guard coreGetStorageBusMode() == .scsi else { return }
         if coreGetSCSI0State().ready {
-            if coreEjectSCSI0() {
+            let ejected: Bool
+            if X68000_SaveHDDSlot(0) == 0 {
+                errorLog("Failed to save SCSI(ID0) before ejecting", category: .fileSystem)
+                let alert = NSAlert()
+                alert.messageText = "SCSI ID 0 の変更を保存できませんでした"
+                alert.informativeText = "イメージファイルへの書き戻しに失敗しました。このままイジェクトすると未保存の変更は失われます。"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "キャンセル")
+                alert.addButton(withTitle: "破棄してイジェクト")
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                ejected = X68000_SCSI_EjectDiscard(0, 0) != 0
+            } else {
+                ejected = coreEjectSCSI0()
+            }
+            if ejected {
                 clearPersistedSCSI0State()
                 DiskStateManager.shared.recordHDDEject(slot: 0)
                 infoLog("SCSI(ID0) image ejected", category: .fileSystem)
