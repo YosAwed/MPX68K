@@ -772,6 +772,38 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
 
         hddMenu.addItem(busMenuItem)
 
+        // SASI Drives submenu: one entry per HDD slot (slot = ID * 2 + unit).
+        // As with SCSI Devices, the HD1+ parents are enabled from
+        // menuWillOpen(_:) because NSMenu always enables submenu parents.
+        let sasiDrivesMenuItem = NSMenuItem(title: "SASI Drives", action: nil, keyEquivalent: "")
+        sasiDrivesMenuItem.identifier = NSUserInterfaceItemIdentifier("SASI-drives")
+        let sasiDrivesMenu = NSMenu(title: "SASI Drives")
+        sasiDrivesMenuItem.submenu = sasiDrivesMenu
+
+        for slot in 0..<DiskMountState.usableHDDSlots {
+            let driveItem = NSMenuItem(title: sasiDriveTitle(slot: slot), action: nil, keyEquivalent: "")
+            driveItem.identifier = NSUserInterfaceItemIdentifier("SASI-drive-\(slot)")
+            driveItem.tag = slot
+            let driveMenu = NSMenu(title: "HD\(slot)")
+            driveItem.submenu = driveMenu
+
+            let openItem = NSMenuItem(title: "Open...", action: #selector(openSASIDrive(_:)), keyEquivalent: "")
+            openItem.target = self
+            openItem.tag = slot
+            openItem.identifier = NSUserInterfaceItemIdentifier("SASI-open-\(slot)")
+            driveMenu.addItem(openItem)
+
+            let ejectItem = NSMenuItem(title: "Eject", action: #selector(ejectSASIDrive(_:)), keyEquivalent: "")
+            ejectItem.target = self
+            ejectItem.tag = slot
+            ejectItem.identifier = NSUserInterfaceItemIdentifier("SASI-eject-\(slot)")
+            driveMenu.addItem(ejectItem)
+
+            sasiDrivesMenu.addItem(driveItem)
+        }
+
+        hddMenu.addItem(sasiDrivesMenuItem)
+
         // SCSI Devices submenu (ID 0 only for now).
         // The parent item has no action — its enabled state is driven by
         // menuWillOpen(_:) below, because NSMenu's auto-enable logic always
@@ -2186,8 +2218,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         }
     }
     
+    private func sasiDriveTitle(slot: Int) -> String {
+        let label = "HD\(slot) (ID \(slot / 2) Unit \(slot % 2))"
+        guard X68000_IsHDDReady(slot) != 0 else {
+            return "\(label): Empty"
+        }
+        guard let filename = X68000_GetHDDFilename(slot) else {
+            return "\(label): [Mounted]"
+        }
+        return "\(label): \(URL(fileURLWithPath: String(cString: filename)).lastPathComponent)"
+    }
+
+    private func updateSASIDriveTitles(in menu: NSMenu) {
+        guard let drivesMenu = menu.items.first(where: { $0.identifier?.rawValue == "SASI-drives" })?.submenu else {
+            return
+        }
+        for item in drivesMenu.items {
+            item.title = sasiDriveTitle(slot: item.tag)
+        }
+    }
+
     private func updateHDDMenuTitles(submenu: NSMenu) {
         logger.debug("UpdateHDDMenuTitles - found \(submenu.items.count) items")
+        updateSASIDriveTitles(in: submenu)
         for item in submenu.items {
             let itemId = item.identifier?.rawValue ?? ""
             let itemTitle = item.title
@@ -2408,6 +2461,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         gameViewController?.gameScene?.saveHDD()
     }
 
+    @objc func openSASIDrive(_ sender: NSMenuItem) {
+        guard coreGetStorageBusMode() == .sasi else {
+            warningLog("Open HD\(sender.tag) requested while SCSI bus is active", category: .fileSystem)
+            return
+        }
+        gameViewController?.openHDD(slot: sender.tag)
+        updateMenuOnFileOperation()
+        autoSaveDiskStateIfNeeded()
+    }
+
+    @objc func ejectSASIDrive(_ sender: NSMenuItem) {
+        gameViewController?.ejectHDD(slot: sender.tag)
+        updateMenuOnFileOperation()
+        autoSaveDiskStateIfNeeded()
+    }
+    
     // MARK: - Storage Bus Mode Actions
     @objc func setStorageBusSASI(_ sender: Any?) {
         guard coreGetStorageBusMode() != .sasi else { return }
@@ -3448,6 +3517,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             let isAutoMountEnabled = !UserDefaults.standard.bool(forKey: "DisableAutoMount")
             menuItem.state = isAutoMountEnabled ? .on : .off
             return true
+        } else if let identifier = menuItem.identifier?.rawValue, identifier.hasPrefix("SASI-open-") {
+            return coreGetStorageBusMode() == .sasi
+        } else if let identifier = menuItem.identifier?.rawValue, identifier.hasPrefix("SASI-eject-") {
+            return coreGetStorageBusMode() == .sasi && X68000_IsHDDReady(menuItem.tag) != 0
         } else if let identifier = menuItem.identifier?.rawValue {
             // Handle AutoMountMode menu items
             let currentMode = DiskStateManager.shared.autoMountMode
@@ -3469,8 +3542,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 menuItem.state = (busMode == .scsiU) ? .on : .off
             case "HDD-open", "HDD-create":
                 return busMode == .sasi
-            case "HDD-eject", "HDD-save":
+            case "HDD-eject":
                 return busMode == .sasi && getCachedHDDReady()
+            case "HDD-save":
+                return busMode == .sasi && DiskMountState.anyHDDMounted
             case "SCSI0-open":
                 return busMode == .scsi
             case "SCSI0-eject":
@@ -3565,6 +3640,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     /// case — the isEnabled flag set here is the last word before drawing.
     func menuWillOpen(_ menu: NSMenu) {
         guard menu.title == "HDD" else { return }
+        updateSASIDriveTitles(in: menu)
+        if let drivesMenu = menu.items.first(where: { $0.identifier?.rawValue == "SASI-drives" })?.submenu {
+            for item in drivesMenu.items {
+                // HD0 stays reachable on every bus: it shows the SCSI image too.
+                item.isEnabled = item.tag == 0 || coreGetStorageBusMode() == .sasi
+            }
+        }
         guard let scsiDevicesItem = menu.items.first(where: {
             $0.identifier?.rawValue == "SCSI-devices"
         }) else { return }
