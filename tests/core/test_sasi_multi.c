@@ -361,10 +361,38 @@ int main(void)
 		unlink(replacement);
 	}
 
-	/* Out-of-range slots are refused. */
-	CHECK(SASI_HDDReplaceBuffer(SASI_HDD_SLOTS, IMG_SIZE) == NULL, "slot 16 is out of range");
+	/* The slots of SCSI IDs 1-6 follow the SASI slots and have their own
+	 * write-back; past them slots are refused. */
+	unmount_all();
+	{
+		int scsi6 = SCSI_TARGET_SLOT(6);
+		char path[64];
+		BYTE *buf;
+		CHECK(SCSI_TARGET_SLOT(0) == 0, "SCSI ID 0 shares slot 0");
+		CHECK(SCSI_TARGET_SLOT(1) == SASI_HDD_SLOTS && scsi6 == HDD_IMAGE_SLOTS - 1,
+		      "SCSI IDs 1-6 take the slots after the SASI ones");
+		make_file(path, 0xE6, IMG_SIZE);
+		buf = SASI_HDDReplaceBuffer(scsi6, IMG_SIZE);
+		CHECK(buf != NULL, "SCSI ID 6's slot takes a buffer");
+		memset(buf, 0xE6, IMG_SIZE);
+		SASI_HDDBind(scsi6, path);
+		buf[0] = 0x5C;
+		SASI_SetDirtyFlag(scsi6);
+		CHECK(SASI_IsDirty(scsi6) && !SASI_IsDirty(0), "SCSI ID 6's slot has its own dirty flag");
+		CHECK(SASI_HDDSaveAll() == SASI_HDD_SAVE_OK, "saving all saves SCSI ID 6's slot");
+		{
+			FILE *fp = fopen(path, "rb");
+			CHECK(fp && fgetc(fp) == 0x5C, "SCSI ID 6's file holds its write");
+			if (fp) fclose(fp);
+		}
+		SASI_HDDUnbind(scsi6);
+		unlink(path);
+		free(s_disk_image_buffer[HDD_BUFFER_INDEX(scsi6)]);
+		s_disk_image_buffer[HDD_BUFFER_INDEX(scsi6)] = NULL;
+	}
+	CHECK(SASI_HDDReplaceBuffer(HDD_IMAGE_SLOTS, IMG_SIZE) == NULL, "slot 22 is out of range");
 	CHECK(SASI_HDDReplaceBuffer(-1, IMG_SIZE) == NULL, "slot -1 is out of range");
-	CHECK(SASI_IsDirty(SASI_HDD_SLOTS) == 0, "dirty flag of slot 16 reads clean");
+	CHECK(SASI_IsDirty(HDD_IMAGE_SLOTS) == 0, "dirty flag of slot 22 reads clean");
 
 	/* SCSI bus modes: every SASI ID and unit resolves to slot 0. */
 	unmount_all();

@@ -17,16 +17,21 @@ void SASI_ClearDirtyFlag(int slot);
 void SASI_SetDirtyFlag(int slot);
 
 // SASI supports controller IDs 0-7 with units 0-1; slot = ID * 2 + unit
-// (HD0-HD15). The image of slot n lives in s_disk_image_buffer[4 + n], after
-// the FDD buffers, so slot 0 stays at index 4. The SCSI image mode also uses
-// slot 0.
+// (HD0-HD15). SCSI ID 0 of the SCSI image bus also uses slot 0; SCSI IDs 1-6
+// get slots of their own after the SASI ones. The image of slot n lives in
+// s_disk_image_buffer[4 + n], after the FDD buffers, so slot 0 stays at
+// index 4.
 #define SASI_HDD_SLOTS 16
+#define SCSI_EXTRA_TARGETS 6
+#define HDD_IMAGE_SLOTS (SASI_HDD_SLOTS + SCSI_EXTRA_TARGETS)
+#define SCSI_TARGET_SLOT(id) ((id) == 0 ? 0 : SASI_HDD_SLOTS + (id) - 1)
 #define HDD_BUFFER_INDEX(slot) (4 + (slot))
-#define DISK_IMAGE_BUFFER_COUNT HDD_BUFFER_INDEX(SASI_HDD_SLOTS)
+#define DISK_IMAGE_BUFFER_COUNT HDD_BUFFER_INDEX(HDD_IMAGE_SLOTS)
 extern BYTE* s_disk_image_buffer[DISK_IMAGE_BUFFER_COUNT];
 extern long s_disk_image_buffer_size[DISK_IMAGE_BUFFER_COUNT];
 
-// HDD image write-back (a slot's buffer <-> its image file).
+// HDD image write-back (a slot's buffer <-> its image file), for every image
+// slot 0..HDD_IMAGE_SLOTS-1.
 enum {
 	SASI_HDD_SAVE_OK = 0,       // written to the bound file
 	SASI_HDD_SAVE_CLEAN = 1,    // nothing written since the last save
