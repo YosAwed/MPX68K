@@ -666,13 +666,17 @@ class GameViewController: NSViewController {
     
     // MARK: - HDD Management
     @IBAction func openHDD(_ sender: Any) {
-        openHDDWithCompletion()
+        openHDDWithCompletion(slot: 0)
     }
 
-    private func openHDDWithCompletion() {
+    func openHDD(slot: Int) {
+        openHDDWithCompletion(slot: slot)
+    }
+
+    private func openHDDWithCompletion(slot: Int) {
         setBootMediaSelectionInProgress(true)
         let openPanel = NSOpenPanel()
-        openPanel.title = "Open Hard Disk Image"
+        openPanel.title = slot == 0 ? "Open Hard Disk Image" : "Open Hard Disk Image (HD\(slot))"
         
         var allowedTypes: [UTType] = []
         if let hdfType = UTType(filenameExtension: "hdf") { allowedTypes.append(hdfType) }
@@ -717,7 +721,7 @@ class GameViewController: NSViewController {
                     self.finishDiskSelection(.failure(X68MacError.emulationError("エミュレータが準備できていません。")))
                     return
                 }
-                scene.loadHDD(url: url) { [weak self] result in
+                scene.loadHDD(url: url, slot: slot) { [weak self] result in
                     self?.finishDiskSelection(result)
                 }
             } else {
@@ -738,7 +742,7 @@ class GameViewController: NSViewController {
         switch X68000_GetStorageBusMode() {
         case 1: return X68000_SCSI_IsMounted(0, 0) != 0
         case 2: return X68000_SCSIU_IsConnected() != 0
-        default: return X68000_IsHDDReady() != 0
+        default: return X68000_IsHDDReady(0) != 0
         }
     }
 
@@ -895,7 +899,7 @@ class GameViewController: NSViewController {
                 switch response {
                 case .alertFirstButtonReturn: self?.openFDDForDrive(0)
                 case .alertSecondButtonReturn: self?.openFDDForDrive(1)
-                case .alertThirdButtonReturn: self?.openHDDWithCompletion()
+                case .alertThirdButtonReturn: self?.openHDDWithCompletion(slot: 0)
                 default: self?.finishDiskSelection(nil)
                 }
             }
@@ -962,7 +966,11 @@ class GameViewController: NSViewController {
     }
 
     @IBAction func ejectHDD(_ sender: Any) {
-        gameScene?.ejectHDD()
+        gameScene?.ejectHDD(slot: 0)
+    }
+
+    func ejectHDD(slot: Int) {
+        gameScene?.ejectHDD(slot: slot)
     }
     
     /// Sizes offered for a new SCSI (ID 0) image, all within what Human68k

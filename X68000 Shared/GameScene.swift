@@ -241,7 +241,7 @@ class GameScene: SKScene {
             // path below would mount a .hds into an FDD drive.
             let extname = url.pathExtension.lowercased()
             if extname == "hds" || extname == "hdf" {
-                self.loadHDD(url: url) { result in
+                self.loadHDD(url: url, slot: 0) { result in
                     self.clearLoadingFile(url)
                     if case .failure(let error) = result {
                         self.showAlert(title: "ディスクを読み込めませんでした", message: error.localizedDescription)
@@ -298,22 +298,22 @@ class GameScene: SKScene {
     
     // MARK: - HDD Management
     private func streamDiskImageToBuffer(url: URL,
-                                         bufferDrive: Int,
+                                         target: DiskImageBuffer,
                                          maximumSize: Int64 = X68Security.maxDiskImageSize) throws -> Int64 {
         let fileSize = try X68Security.validatedDiskImageSize(url, maximumSize: maximumSize)
-        guard let buffer = X68000_GetDiskImageBufferPointer(bufferDrive, Int(fileSize)) else {
+        guard let buffer = target.pointer(size: Int(fileSize)) else {
             throw X68MacError.invalidConfiguration("Failed to get disk buffer pointer for \(url.lastPathComponent)")
         }
         try X68Security.streamFileContents(url, to: buffer, expectedSize: fileSize)
         return fileSize
     }
 
-    // Every HDD image is read into the one drive-4 buffer, which the next read
-    // frees and reallocates. One load at a time, from the read until its mount
-    // has finished on the main queue.
+    // Each HDD slot has one buffer, which the next read into that slot frees
+    // and reallocates. One load at a time, from the read until its mount has
+    // finished on the main queue.
     private static let hddLoadQueue = DispatchQueue(label: "MPX68K.hddLoad", qos: .userInitiated)
 
-    func loadHDD(url: URL, completion: ((Result<Void, Error>) -> Void)? = nil) {
+    func loadHDD(url: URL, slot: Int, completion: ((Result<Void, Error>) -> Void)? = nil) {
         // debugLog("GameScene.loadHDD() called with: \(url.lastPathComponent)", category: .fileSystem)
         // debugLog("File extension: \(url.pathExtension)", category: .fileSystem)
         // debugLog("Full path: \(url.path)", category: .fileSystem)
@@ -336,8 +336,9 @@ class GameScene: SKScene {
         let bookmarkData = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
         
         // Check if this is a valid HDD file
-        let allowedExtensions: Set<String> = ["hdf", "hdm", "hds"]
-        if allowedExtensions.contains(extname) {
+        // Only HD0 can be a SCSI (.hds) image.
+        let allowedExtensions: Set<String> = slot == 0 ? ["hdf", "hdm", "hds"] : ["hdf", "hdm"]
+        if (0..<DiskMountState.usableHDDSlots).contains(slot) && allowedExtensions.contains(extname) {
             infoLog("Loading HDD file directly: \(extname.uppercased())", category: .fileSystem)
             
             if extname == "hds" {
@@ -347,7 +348,7 @@ class GameScene: SKScene {
                         return
                     }
                     do {
-                        let fileSize = try self.streamDiskImageToBuffer(url: url, bufferDrive: 4)
+                        let fileSize = try self.streamDiskImageToBuffer(url: url, target: .hdd(slot: slot))
                         infoLog("Successfully streamed SCSI HDD data: \(fileSize) bytes", category: .fileSystem)
 
                         DispatchQueue.main.sync {
@@ -366,7 +367,7 @@ class GameScene: SKScene {
                                 defaults.set(url.path, forKey: "SCSI0Filename")
                                 defaults.set(1, forKey: "StorageBusMode")
                                 #endif
-                                DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                                DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
                                 self.fileSystem?.saveCurrentDiskState()
                                 infoLog("SCSI(ID0) image mounted: \(url.lastPathComponent)", category: .fileSystem)
                                 NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
@@ -384,8 +385,8 @@ class GameScene: SKScene {
                             #if os(macOS)
                             UserDefaults.standard.set(0, forKey: "StorageBusMode")
                             #endif
-                            X68000_LoadHDD(url.path)
-                            DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                            X68000_LoadHDD(slot, url.path)
+                            DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
                             self.fileSystem?.saveCurrentDiskState()
                             self.fileSystem?.saveSRAM()
                             infoLog("SASI fallback loaded: \(url.lastPathComponent)", category: .fileSystem)
@@ -411,12 +412,13 @@ class GameScene: SKScene {
                     return
                 }
                 do {
-                    let fileSize = try self.streamDiskImageToBuffer(url: url, bufferDrive: 4)
+                    let fileSize = try self.streamDiskImageToBuffer(url: url, target: .hdd(slot: slot))
                     infoLog("Successfully streamed HDD data: \(fileSize) bytes", category: .fileSystem)
 
                     DispatchQueue.main.sync {
-                        // SASI image: ensure bus mode is SASI
-                        if X68000_GetStorageBusMode() != 0 {
+                        // SASI image: ensure bus mode is SASI. HD1-HD14 are only
+                        // offered on the SASI bus, so only HD0 switches it.
+                        if slot == 0 && X68000_GetStorageBusMode() != 0 {
                             X68000_SetStorageBusMode(0)
                             #if os(macOS)
                             UserDefaults.standard.set(0, forKey: "StorageBusMode")
@@ -425,8 +427,8 @@ class GameScene: SKScene {
                             infoLog("Switched to SASI bus mode for .hdf image", category: .fileSystem)
                         }
 
-                        X68000_LoadHDD(url.path)
-                        DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                        X68000_LoadHDD(slot, url.path)
+                        DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
                         self.fileSystem?.saveCurrentDiskState()
                         infoLog("HDD loaded successfully: \(url.lastPathComponent)", category: .fileSystem)
                         
@@ -448,34 +450,34 @@ class GameScene: SKScene {
             }
         } else {
             errorLog("Invalid HDD file extension: \(extname)", category: .fileSystem)
-            errorLog("Expected: hdf, hdm, hds", category: .fileSystem)
+            errorLog("Expected: \(allowedExtensions.sorted().joined(separator: ", ")) for HD\(slot)", category: .fileSystem)
             finish(.failure(X68MacError.unsupportedFileFormat(extname)))
         }
     }
     
-    func ejectHDD() {
-        // debugLog("GameScene.ejectHDD() called", category: .fileSystem)
-
+    func ejectHDD(slot: Int) {
         // Save HDD changes before ejecting
-        if X68000_IsHDDReady() != 0 {
-            infoLog("Saving HDD changes before ejecting...", category: .fileSystem)
+        if X68000_IsHDDReady(slot) != 0 {
+            infoLog("Saving HD\(slot) changes before ejecting...", category: .fileSystem)
             X68000_SaveHDD()
         }
 
-        X68000_EjectHDD()
+        X68000_EjectHDD(slot)
 
-        // Clear the SCSI state as well so a subsequent SASI mount doesn't
-        // carry over a stale SCSI image. DO NOT force the bus mode back to
-        // SASI here — the caller (e.g. bus-switch action) may have just set
-        // the mode intentionally, and clobbering it causes an unwanted SRAM
-        // round-trip and prevents the SCSI mount that immediately follows.
-        let _ = X68000_SCSI_Eject(0, 0)
-        #if os(macOS)
-        UserDefaults.standard.set(false, forKey: "SCSI0Ready")
-        UserDefaults.standard.removeObject(forKey: "SCSI0Filename")
-        #endif
+        if slot == 0 {
+            // Clear the SCSI state as well so a subsequent SASI mount doesn't
+            // carry over a stale SCSI image. DO NOT force the bus mode back to
+            // SASI here — the caller (e.g. bus-switch action) may have just set
+            // the mode intentionally, and clobbering it causes an unwanted SRAM
+            // round-trip and prevents the SCSI mount that immediately follows.
+            let _ = X68000_SCSI_Eject(0, 0)
+            #if os(macOS)
+            UserDefaults.standard.set(false, forKey: "SCSI0Ready")
+            UserDefaults.standard.removeObject(forKey: "SCSI0Filename")
+            #endif
+        }
 
-        DiskStateManager.shared.recordHDDEject()
+        DiskStateManager.shared.recordHDDEject(slot: slot)
         // Save state IMMEDIATELY (not delayed).
         DiskStateManager.shared.saveCurrentState()
         
@@ -489,7 +491,7 @@ class GameScene: SKScene {
     
     func saveHDD() {
         infoLog("GameScene.saveHDD() called", category: .fileSystem)
-        if X68000_IsHDDReady() != 0 {
+        if DiskMountState.anyHDDMounted {
             X68000_SaveHDD()
         } else {
             warningLog("No HDD loaded to save", category: .fileSystem)
@@ -533,7 +535,7 @@ class GameScene: SKScene {
             // Automatically load the created HDD
             DispatchQueue.main.async {
                 infoLog("Auto-loading created HDD...", category: .fileSystem)
-                self.loadHDD(url: url)
+                self.loadHDD(url: url, slot: 0)
                 
                 // Show success message
                 self.showAlert(title: "Success", 
@@ -1056,11 +1058,11 @@ class GameScene: SKScene {
         }
 
         do {
-            _ = try streamDiskImageToBuffer(url: URL(fileURLWithPath: path), bufferDrive: 4)
+            _ = try streamDiskImageToBuffer(url: URL(fileURLWithPath: path), target: .hdd(slot: 0))
             X68000_SetStorageBusMode(1)
             let mounted = X68000_SCSI_Mount(0, 0, path, 0) != 0
             if mounted {
-                DiskStateManager.shared.recordHDDMount(URL(fileURLWithPath: path))
+                DiskStateManager.shared.recordHDDMount(URL(fileURLWithPath: path), slot: 0)
                 self.fileSystem?.saveCurrentDiskState()
                 infoLog("SCSI restore from defaults succeeded: \(URL(fileURLWithPath: path).lastPathComponent)", category: .fileSystem)
             } else {
@@ -1158,7 +1160,7 @@ class GameScene: SKScene {
         if !scsiMounted {
             scsiMounted = restoreScsiFromDefaultsIfNeeded()
         }
-        let sasiMounted = (X68000_GetStorageBusMode() == 0 && X68000_IsHDDReady() != 0)
+        let sasiMounted = (X68000_GetStorageBusMode() == 0 && X68000_IsHDDReady(0) != 0)
         #if os(macOS)
         let scsiUMounted = (X68000_GetStorageBusMode() == 2 && X68000_SCSIU_IsConnected() != 0)
         #else
@@ -1202,7 +1204,7 @@ class GameScene: SKScene {
             // async state-restore has completed (or was skipped). Firing it
             // here on a fixed 0.6s timer raced with async restore and caused
             // the user's manually-picked HDD to be clobbered by a late
-            // restore callback — leaving s_disk_image_buffer_size[4] == 0
+            // restore callback — leaving slot 0's buffer size == 0
             // and breaking boot.
         }
 
@@ -1342,7 +1344,7 @@ class GameScene: SKScene {
     
     deinit {
         // Save HDD before cleanup
-        if X68000_IsHDDReady() != 0 {
+        if DiskMountState.anyHDDMounted {
             infoLog("Final HDD save in deinit...", category: .fileSystem)
             X68000_SaveHDD()
         }

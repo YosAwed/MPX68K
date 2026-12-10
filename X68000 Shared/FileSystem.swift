@@ -19,12 +19,37 @@ extension Notification.Name {
 
 // MARK: - Disk Mount State Data Structures
 
+/// Where a disk image is read into: an FDD drive, or the buffer of one SASI
+/// HDD slot (slot = ID * 2 + unit).
+enum DiskImageBuffer {
+    case fdd(Int)
+    case hdd(slot: Int)
+
+    func pointer(size: Int) -> UnsafeMutablePointer<UInt8>? {
+        switch self {
+        case .fdd(let drive): return X68000_GetDiskImageBufferPointer(drive, size)
+        case .hdd(let slot): return X68000_GetHDDImageBufferPointer(slot, size)
+        }
+    }
+}
+
 public struct DiskMountState: Codable {
+    /// HD15 is addressable by the core but the IPL ROM's IOCS rejects it, so
+    /// only HD0-HD14 are offered and restored.
+    static let usableHDDSlots = 15
+
     let timestamp: Date
     let fddStates: [FDDState]
-    let hddState: HDDState?
+    let hddStates: [HDDState]
     let sessionId: UUID
-    
+
+    static var anyHDDMounted: Bool {
+        return (0..<usableHDDSlots).contains { X68000_IsHDDReady($0) != 0 }
+    }
+
+    /// The HD0 state: the only HDD that can be a SCSI image.
+    var hddState: HDDState? { hddStates.first { $0.slot == 0 } }
+
     public struct FDDState: Codable {
         let drive: Int  // 0 = Drive 0, 1 = Drive 1
         let filePath: String
@@ -34,8 +59,9 @@ public struct DiskMountState: Codable {
         let lastModified: Date
         let bookmarkData: Data?  // Security-scoped bookmark
     }
-    
+
     public struct HDDState: Codable {
+        let slot: Int  // 0-15, ID * 2 + unit
         let filePath: String
         let fileName: String
         let fileSize: Int64
@@ -43,6 +69,65 @@ public struct DiskMountState: Codable {
         let bookmarkData: Data?  // Security-scoped bookmark
         let isDirty: Bool
         let isReadOnly: Bool
+
+        init(slot: Int, filePath: String, fileName: String, fileSize: Int64, lastModified: Date,
+             bookmarkData: Data?, isDirty: Bool, isReadOnly: Bool) {
+            self.slot = slot
+            self.filePath = filePath
+            self.fileName = fileName
+            self.fileSize = fileSize
+            self.lastModified = lastModified
+            self.bookmarkData = bookmarkData
+            self.isDirty = isDirty
+            self.isReadOnly = isReadOnly
+        }
+
+        // States saved before multi-slot support have no slot: they are HD0.
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            slot = try c.decodeIfPresent(Int.self, forKey: .slot) ?? 0
+            filePath = try c.decode(String.self, forKey: .filePath)
+            fileName = try c.decode(String.self, forKey: .fileName)
+            fileSize = try c.decode(Int64.self, forKey: .fileSize)
+            lastModified = try c.decode(Date.self, forKey: .lastModified)
+            bookmarkData = try c.decodeIfPresent(Data.self, forKey: .bookmarkData)
+            isDirty = try c.decode(Bool.self, forKey: .isDirty)
+            isReadOnly = try c.decode(Bool.self, forKey: .isReadOnly)
+        }
+    }
+
+    init(timestamp: Date, fddStates: [FDDState], hddStates: [HDDState], sessionId: UUID) {
+        self.timestamp = timestamp
+        self.fddStates = fddStates
+        self.hddStates = hddStates
+        self.sessionId = sessionId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case timestamp, fddStates, hddStates, hddState, sessionId
+    }
+
+    // States saved before multi-slot support hold a single hddState: HD0.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        timestamp = try c.decode(Date.self, forKey: .timestamp)
+        fddStates = try c.decode([FDDState].self, forKey: .fddStates)
+        sessionId = try c.decode(UUID.self, forKey: .sessionId)
+        if let states = try c.decodeIfPresent([HDDState].self, forKey: .hddStates) {
+            hddStates = states
+        } else if let legacy = try c.decodeIfPresent(HDDState.self, forKey: .hddState) {
+            hddStates = [legacy]
+        } else {
+            hddStates = []
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(timestamp, forKey: .timestamp)
+        try c.encode(fddStates, forKey: .fddStates)
+        try c.encode(hddStates, forKey: .hddStates)
+        try c.encode(sessionId, forKey: .sessionId)
     }
 }
 
@@ -83,8 +168,7 @@ public class DiskStateManager {
     // Swift側でマウント情報を記録（C関数からファイル名が取得できない場合の代替）
     private var mountedFDDFiles: [Int: URL] = [:]  // drive -> URL
     private var mountedFDDBookmarks: [Int: Data] = [:]
-    private var mountedHDDFile: URL? = nil
-    private var mountedHDDBookmark: Data? = nil
+    private var mountedHDDBookmarks: [Int: Data] = [:]  // slot -> bookmark
 
     // Program-driven eject guard: briefly reinsert restored FDDs if ejected at boot
     private var fddReinsertProtection: [Int: (path: String, attempts: Int)] = [:]
@@ -147,7 +231,7 @@ public class DiskStateManager {
             let data = try JSONEncoder().encode(state)
             userDefaults.set(data, forKey: stateKey)
             // UserDefaultsは自動的に永続化される
-            debugLog("saveState: Saving state with \(state.fddStates.count) FDD states, HDD: \(state.hddState != nil)", category: .fileSystem)
+            debugLog("saveState: Saving state with \(state.fddStates.count) FDD states, HDDs: \(state.hddStates.count)", category: .fileSystem)
             debugLog("saveState: Data size = \(data.count) bytes", category: .fileSystem)
             infoLog("Disk mount state saved to UserDefaults", category: .fileSystem)
         } catch {
@@ -262,14 +346,13 @@ public class DiskStateManager {
         debugLog("Recorded FDD mount: drive \(drive) -> \(url.lastPathComponent)", category: .fileSystem)
     }
     
-    public func recordHDDMount(_ url: URL, bookmarkData: Data? = nil) {
-        mountedHDDFile = url
+    public func recordHDDMount(_ url: URL, slot: Int, bookmarkData: Data? = nil) {
         if let bookmarkData = bookmarkData {
-            mountedHDDBookmark = bookmarkData
+            mountedHDDBookmarks[slot] = bookmarkData
         } else if let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-            mountedHDDBookmark = data
+            mountedHDDBookmarks[slot] = data
         }
-        debugLog("Recorded HDD mount: \(url.lastPathComponent)", category: .fileSystem)
+        debugLog("Recorded HDD mount: slot \(slot) -> \(url.lastPathComponent)", category: .fileSystem)
     }
     
     public func recordFDDEject(_ drive: Int) {
@@ -279,10 +362,9 @@ public class DiskStateManager {
         debugLog("Recorded FDD eject: drive \(drive)", category: .fileSystem)
     }
     
-    public func recordHDDEject() {
-        mountedHDDFile = nil
-        mountedHDDBookmark = nil
-        debugLog("Recorded HDD eject", category: .fileSystem)
+    public func recordHDDEject(slot: Int) {
+        mountedHDDBookmarks.removeValue(forKey: slot)
+        debugLog("Recorded HDD eject: slot \(slot)", category: .fileSystem)
     }
     
     // 現在のマウント状態をキャプチャ
@@ -345,23 +427,27 @@ public class DiskStateManager {
         }
         
         // HDD状態の取得
-        var hddState: DiskMountState.HDDState?
-        if X68000_IsHDDReady() != 0,
-           let filename = X68000_GetHDDFilename() {
+        var hddStates: [DiskMountState.HDDState] = []
+        for slot in 0..<DiskMountState.usableHDDSlots {
+            guard X68000_IsHDDReady(slot) != 0,
+                  let filename = X68000_GetHDDFilename(slot) else {
+                continue
+            }
             let path = String(cString: filename)
             let url = URL(fileURLWithPath: path)
-            
+
             if let attributes = try? FileManager.default.attributesOfItem(atPath: path),
                let fileSize = attributes[.size] as? Int64,
                let modDate = attributes[.modificationDate] as? Date {
-                
+
                 let bookmarkData = (try? url.bookmarkData(
                     options: .withSecurityScope,
                     includingResourceValuesForKeys: nil,
                     relativeTo: nil
-                )) ?? mountedHDDBookmark
-                
-                hddState = DiskMountState.HDDState(
+                )) ?? mountedHDDBookmarks[slot]
+
+                hddStates.append(DiskMountState.HDDState(
+                    slot: slot,
                     filePath: path,
                     fileName: url.lastPathComponent,
                     fileSize: fileSize,
@@ -369,14 +455,14 @@ public class DiskStateManager {
                     bookmarkData: bookmarkData,
                     isDirty: false, // TODO: HDDのdirty状態取得
                     isReadOnly: false // TODO: HDDの読み取り専用状態取得
-                )
+                ))
             }
         }
-        
+
         return DiskMountState(
             timestamp: Date(),
             fddStates: fddStates,
-            hddState: hddState,
+            hddStates: hddStates,
             sessionId: UUID()
         )
     }
@@ -398,8 +484,11 @@ public class DiskStateManager {
             }
         }
         
-        // HDD状態の復元
-        if let hddState = state.hddState {
+        // HDD状態の復元。HD0を先に戻す: 拡張子でバスモードが決まるため。
+        for hddState in restorableHDDStates(state) {
+            if hddState.slot != 0 && X68000_GetStorageBusMode() != 0 {
+                continue
+            }
             totalCount += 1
             if restoreHDDState(hddState) {
                 successCount += 1
@@ -435,32 +524,50 @@ public class DiskStateManager {
             }
         }
 
-        guard let hddState = state.hddState else {
+        let hddStates = restorableHDDStates(state)
+        if hddStates.isEmpty {
             let success = finalizeRestoreState(successCount: successCount, totalCount: totalCount)
             completion?(success)
             return
         }
 
-        totalCount += 1
+        let fddSuccessCount = successCount
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else {
                 DispatchQueue.main.async {
-                    completion?(successCount > 0)
+                    completion?(fddSuccessCount > 0)
                 }
                 return
             }
 
-            let prepared = self.prepareHDDRestore(hddState)
+            let prepared = hddStates.map { ($0, self.prepareHDDRestore($0)) }
             DispatchQueue.main.async {
-                var finalSuccessCount = successCount
-                if let prepared = prepared, self.mountPreparedHDDRestore(prepared, hddState: hddState) {
-                    finalSuccessCount += 1
+                var finalSuccessCount = fddSuccessCount
+                var finalTotalCount = totalCount
+                for (hddState, preparedRestore) in prepared {
+                    // Only HD0 can switch the bus mode (an .hds image is SCSI);
+                    // HD1-HD14 exist only on the SASI bus.
+                    if hddState.slot != 0 && X68000_GetStorageBusMode() != 0 {
+                        preparedRestore?.securityScopedURL?.stopAccessingSecurityScopedResource()
+                        continue
+                    }
+                    finalTotalCount += 1
+                    if let preparedRestore = preparedRestore,
+                       self.mountPreparedHDDRestore(preparedRestore, hddState: hddState) {
+                        finalSuccessCount += 1
+                    }
                 }
 
-                let success = self.finalizeRestoreState(successCount: finalSuccessCount, totalCount: totalCount)
+                let success = self.finalizeRestoreState(successCount: finalSuccessCount, totalCount: finalTotalCount)
                 completion?(success)
             }
         }
+    }
+
+    private func restorableHDDStates(_ state: DiskMountState) -> [DiskMountState.HDDState] {
+        return state.hddStates
+            .filter { $0.slot >= 0 && $0.slot < DiskMountState.usableHDDSlots }
+            .sorted { $0.slot < $1.slot }
     }
     
     // FDD状態の復元
@@ -555,7 +662,7 @@ public class DiskStateManager {
 
         let extname = URL(fileURLWithPath: prepared.filePath).pathExtension.lowercased()
 
-        guard let p = X68000_GetDiskImageBufferPointer(4, Int(prepared.fileSize)) else {
+        guard let p = X68000_GetHDDImageBufferPointer(hddState.slot, Int(prepared.fileSize)) else {
             errorLog("Failed to get HDD buffer pointer for restore", category: .fileSystem)
             return false
         }
@@ -565,6 +672,12 @@ public class DiskStateManager {
         } catch {
             errorLog("Failed to stream HDD file for restore: \(error)", category: .fileSystem)
             return false
+        }
+
+        if hddState.slot != 0 {
+            X68000_LoadHDD(hddState.slot, prepared.filePath)
+            infoLog("Restored HDD\(hddState.slot): \(prepared.fileName) (\(prepared.fileSize) bytes)", category: .fileSystem)
+            return true
         }
 
         if extname == "hds" {
@@ -596,7 +709,7 @@ public class DiskStateManager {
             #endif
         }
 
-        X68000_LoadHDD(prepared.filePath)
+        X68000_LoadHDD(0, prepared.filePath)
         infoLog("Restored HDD: \(prepared.fileName) (\(prepared.fileSize) bytes)", category: .fileSystem)
         return true
     }
@@ -699,7 +812,7 @@ class FileSystem {
         let userMountedFDD1 = X68000_IsFDDReady(1) != 0
         let busMode = X68000_GetStorageBusMode()
         let scsiMounted = (busMode == 1 && X68000_SCSI_IsMounted(0, 0) != 0)
-        let sasiMounted = (busMode == 0 && X68000_IsHDDReady() != 0)
+        let sasiMounted = (busMode == 0 && X68000_IsHDDReady(0) != 0)
         #if os(macOS)
         let scsiUMounted = (busMode == 2 && X68000_SCSIU_IsConnected() != 0)
         #else
@@ -910,9 +1023,11 @@ class FileSystem {
         }
         
         // HDD
-        if X68000_IsHDDReady() != 0,
-           let filename = X68000_GetHDDFilename() {
-            mountedFiles.insert(String(cString: filename))
+        for slot in 0..<DiskMountState.usableHDDSlots {
+            if X68000_IsHDDReady(slot) != 0,
+               let filename = X68000_GetHDDFilename(slot) {
+                mountedFiles.insert(String(cString: filename))
+            }
         }
         
         return mountedFiles
@@ -1151,10 +1266,10 @@ class FileSystem {
         }
         
         // Eject HDD if mounted
-        if X68000_IsHDDReady() != 0 {
-            infoLog("HDD mounted, ejecting...", category: .fileSystem)
-            X68000_EjectHDD()
-            DiskStateManager.shared.recordHDDEject()
+        for slot in 0..<DiskMountState.usableHDDSlots where X68000_IsHDDReady(slot) != 0 {
+            infoLog("HDD\(slot) mounted, ejecting...", category: .fileSystem)
+            X68000_EjectHDD(slot)
+            DiskStateManager.shared.recordHDDEject(slot: slot)
         }
         
         // Save current state after clearing all disks
@@ -1364,14 +1479,14 @@ class FileSystem {
         do {
             let extname = url.pathExtension.removingPercentEncoding?.lowercased()
             let fileSize = try validatedDiskImageSize(for: url)
-            let bufferDrive = extname == "hdf" ? 4 : inferredFDDDrive(for: url)
-            try streamDiskImage(at: url, bufferDrive: bufferDrive, fileSize: fileSize)
+            let target: DiskImageBuffer = extname == "hdf" ? .hdd(slot: 0) : .fdd(inferredFDDDrive(for: url))
+            try streamDiskImage(at: url, target: target, fileSize: fileSize)
             debugLog("size: \(fileSize)", category: .fileSystem)
 
             // UI updates need to be on main thread
             DispatchQueue.main.async {
                 if extname == "hdf" {
-                    X68000_LoadHDD(url.path)
+                    X68000_LoadHDD(0, url.path)
                     if securityScoped { url.stopAccessingSecurityScopedResource() }
                     infoLog("HDD loaded successfully - no automatic reset", category: .fileSystem)
                 } else {
@@ -1416,10 +1531,10 @@ class FileSystem {
     }
 
     private func streamDiskImage(at url: URL,
-                                 bufferDrive: Int,
+                                 target: DiskImageBuffer,
                                  fileSize: Int64,
                                  chunkSize: Int = 1024 * 1024) throws {
-        guard let buffer = X68000_GetDiskImageBufferPointer(bufferDrive, Int(fileSize)) else {
+        guard let buffer = target.pointer(size: Int(fileSize)) else {
             throw X68MacError.invalidConfiguration("Failed to get disk buffer pointer for \(url.lastPathComponent)")
         }
         try X68Security.streamFileContents(url, to: buffer, expectedSize: fileSize, chunkSize: chunkSize)
@@ -1636,7 +1751,7 @@ class FileSystem {
         do {
             let drive = inferredFDDDrive(for: companionUrl)
             let fileSize = try X68Security.validatedDiskImageSize(companionUrl, maximumSize: 2 * 1024 * 1024)
-            try streamDiskImage(at: companionUrl, bufferDrive: drive, fileSize: fileSize, chunkSize: 256 * 1024)
+            try streamDiskImage(at: companionUrl, target: .fdd(drive), fileSize: fileSize, chunkSize: 256 * 1024)
             
             DispatchQueue.main.async {
                 X68000_LoadFDD(drive, companionUrl.path)
@@ -1842,15 +1957,15 @@ class FileSystem {
             let extname = url.pathExtension.lowercased()
             let fileSize = try validatedDiskImageSize(for: url)
             let drive = inferredFDDDrive(for: url)
-            let bufferDrive = extname == "hdf" ? 4 : drive
+            let target: DiskImageBuffer = extname == "hdf" ? .hdd(slot: 0) : .fdd(drive)
             debugLog("Reading data from: \(url.path)", category: .fileSystem)
-            try streamDiskImage(at: url, bufferDrive: bufferDrive, fileSize: fileSize)
+            try streamDiskImage(at: url, target: target, fileSize: fileSize)
             debugLog("Determined drive: \(drive) for \(url.lastPathComponent)", category: .fileSystem)
             
             DispatchQueue.main.async {
                 if extname == "hdf" {
                     debugLog("Loading as HDD image", category: .fileSystem)
-                    X68000_LoadHDD(url.path)
+                    X68000_LoadHDD(0, url.path)
                     infoLog("Success: HDD loaded: \(url.lastPathComponent)", category: .fileSystem)
                     // Save current disk state after successful HDD load
                     self.saveCurrentDiskState()
@@ -2033,8 +2148,8 @@ class FileSystem {
             let extname = url.pathExtension.lowercased()
             let fileSize = try validatedDiskImageSize(for: url)
             let drive = inferredFDDDrive(for: url)
-            let bufferDrive = extname == "hdf" ? 4 : drive
-            try streamDiskImage(at: url, bufferDrive: bufferDrive, fileSize: fileSize)
+            let target: DiskImageBuffer = extname == "hdf" ? .hdd(slot: 0) : .fdd(drive)
+            try streamDiskImage(at: url, target: target, fileSize: fileSize)
             debugLog("Successfully streamed \(fileSize) bytes from \(url.lastPathComponent)", category: .fileSystem)
             
             // Determine drive based on filename
@@ -2043,7 +2158,7 @@ class FileSystem {
             DispatchQueue.main.async {
                 if extname == "hdf" {
                     debugLog("Loading as HDD image", category: .fileSystem)
-                    X68000_LoadHDD(url.path)
+                    X68000_LoadHDD(0, url.path)
                     infoLog("Success: HDD loaded: \(url.lastPathComponent)", category: .fileSystem)
                     // Save current disk state after successful HDD load
                     self.saveCurrentDiskState()
@@ -2445,7 +2560,7 @@ class FileSystem {
                 throw X68MacError.invalidConfiguration("Invalid FDD drive: \(drive)")
             }
             let fileSize = try X68Security.validatedDiskImageSize(url, maximumSize: 2 * 1024 * 1024)
-            try streamDiskImage(at: url, bufferDrive: drive, fileSize: fileSize, chunkSize: 256 * 1024)
+            try streamDiskImage(at: url, target: .fdd(drive), fileSize: fileSize, chunkSize: 256 * 1024)
             X68000_LoadFDD(drive, url.path)
             guard X68000_IsFDDMounted(drive) != 0 else {
                 X68000_EjectFDD(drive)
