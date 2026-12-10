@@ -310,6 +310,12 @@ public class DiskStateManager {
         holdSecurityScope(url, forKey: "fdd\(drive)")
     }
 
+    /// Keeps the security scope of an HDD image mounted through the normal
+    /// load path until that slot is ejected or remounted.
+    public func holdMountedHDDAccess(_ url: URL, slot: Int) {
+        holdSecurityScope(url, forKey: "hdd\(slot)")
+    }
+
     // Resolves a saved security-scoped bookmark and starts access. A stale
     // bookmark still resolves to the file and is used (and refreshed by the
     // caller); only when resolution or access fails does this fall back to
@@ -681,20 +687,36 @@ public class DiskStateManager {
 
         let extname = URL(fileURLWithPath: prepared.filePath).pathExtension.lowercased()
 
-        guard let p = X68000_GetHDDImageBufferPointer(hddState.slot, Int(prepared.fileSize)) else {
-            errorLog("Failed to get HDD buffer pointer for restore", category: .fileSystem)
+        guard let staged = X68000_AllocHDDStagingBuffer(Int(prepared.fileSize)) else {
+            errorLog("Failed to allocate HDD staging buffer for restore", category: .fileSystem)
             return false
         }
 
+        let identity: (dev: UInt64, ino: UInt64)?
         do {
-            try X68Security.streamFileContents(prepared.fileURL, to: p, expectedSize: prepared.fileSize)
+            identity = try X68Security.streamFileContents(prepared.fileURL, to: staged, expectedSize: prepared.fileSize)
         } catch {
+            X68000_FreeHDDStagingBuffer(staged)
             errorLog("Failed to stream HDD file for restore: \(error)", category: .fileSystem)
             return false
         }
 
+        let committed = X68000_CommitHDDImage(
+            hddState.slot,
+            staged,
+            Int(prepared.fileSize),
+            prepared.filePath,
+            identity != nil ? 1 : 0,
+            identity?.dev ?? 0,
+            identity?.ino ?? 0
+        ) != 0
+        guard committed else {
+            X68000_FreeHDDStagingBuffer(staged)
+            warningLog("Core refused HDD restore commit for HD\(hddState.slot): \(prepared.fileName)", category: .fileSystem)
+            return false
+        }
+
         if hddState.slot != 0 {
-            X68000_LoadHDD(hddState.slot, prepared.filePath)
             infoLog("Restored HDD\(hddState.slot): \(prepared.fileName) (\(prepared.fileSize) bytes)", category: .fileSystem)
             return true
         }
@@ -728,7 +750,6 @@ public class DiskStateManager {
             #endif
         }
 
-        X68000_LoadHDD(0, prepared.filePath)
         infoLog("Restored HDD: \(prepared.fileName) (\(prepared.fileSize) bytes)", category: .fileSystem)
         return true
     }
@@ -1505,9 +1526,17 @@ class FileSystem {
             // UI updates need to be on main thread
             DispatchQueue.main.async {
                 if extname == "hdf" {
-                    X68000_LoadHDD(0, url.path)
-                    if securityScoped { url.stopAccessingSecurityScopedResource() }
-                    infoLog("HDD loaded successfully - no automatic reset", category: .fileSystem)
+                    let loaded = X68000_LoadHDD(0, url.path) != 0
+                    if loaded {
+                        DiskStateManager.shared.recordHDDMount(url, slot: 0)
+                        if securityScoped {
+                            DiskStateManager.shared.holdMountedHDDAccess(url, slot: 0)
+                        }
+                        infoLog("HDD loaded successfully - no automatic reset", category: .fileSystem)
+                    } else {
+                        if securityScoped { url.stopAccessingSecurityScopedResource() }
+                        warningLog("HDD mount refused for \(url.lastPathComponent)", category: .fileSystem)
+                    }
                 } else {
                     let drive = self.inferredFDDDrive(for: url)
                     X68000_LoadFDD(drive, url.path)
@@ -1984,7 +2013,11 @@ class FileSystem {
             DispatchQueue.main.async {
                 if extname == "hdf" {
                     debugLog("Loading as HDD image", category: .fileSystem)
-                    X68000_LoadHDD(0, url.path)
+                    guard X68000_LoadHDD(0, url.path) != 0 else {
+                        warningLog("HDD mount refused: \(url.lastPathComponent)", category: .fileSystem)
+                        completion(false)
+                        return
+                    }
                     infoLog("Success: HDD loaded: \(url.lastPathComponent)", category: .fileSystem)
                     // Save current disk state after successful HDD load
                     self.saveCurrentDiskState()
@@ -2177,7 +2210,11 @@ class FileSystem {
             DispatchQueue.main.async {
                 if extname == "hdf" {
                     debugLog("Loading as HDD image", category: .fileSystem)
-                    X68000_LoadHDD(0, url.path)
+                    guard X68000_LoadHDD(0, url.path) != 0 else {
+                        warningLog("HDD mount refused: \(url.lastPathComponent)", category: .fileSystem)
+                        completion(false)
+                        return
+                    }
                     infoLog("Success: HDD loaded: \(url.lastPathComponent)", category: .fileSystem)
                     // Save current disk state after successful HDD load
                     self.saveCurrentDiskState()

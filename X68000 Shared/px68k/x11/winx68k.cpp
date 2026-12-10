@@ -1584,31 +1584,57 @@ const char* X68000_GetFDDFilename( const long drive )
 BYTE* X68000_GetHDDImageBufferPointer( const long slot, const long size ){
 	return SASI_HDDReplaceBuffer( (int)slot, size );
 }
+BYTE* X68000_AllocHDDStagingBuffer( const long size )
+{
+	return SASI_HDDAllocStagingBuffer( size );
+}
+
+void X68000_FreeHDDStagingBuffer( BYTE* buffer )
+{
+	SASI_HDDFreeStagingBuffer( buffer );
+}
+
+int X68000_CommitHDDImage( const long slot, BYTE* stagedBuffer, const long size, const char* filename,
+                           int hasIdentity, unsigned long long dev, unsigned long long ino )
+{
+	if (slot < 0 || slot >= SASI_HDD_SLOTS || filename == NULL || filename[0] == '\0') {
+		return 0;
+	}
+	if (!SASI_HDDCommitImage((int)slot, stagedBuffer, size, filename, hasIdentity, dev, ino)) {
+		printf("X68000_CommitHDDImage: refused mount of \"%s\" in slot %ld\n", filename, slot);
+		return 0;
+	}
+	strncpy(Config.HDImage[slot], filename, MAX_PATH - 1);
+	Config.HDImage[slot][MAX_PATH - 1] = '\0';
+	{
+		char dbg2[256];
+		snprintf(dbg2, sizeof(dbg2), "COMMITHDD slot=%ld SRAM[18]=$%02X file='%.60s' buf=%p size=%ld",
+			slot, (unsigned)SRAM[0x18 ^ 1],
+			filename, s_disk_image_buffer[HDD_BUFFER_INDEX(slot)], s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)]);
+		DebugLog(dbg2);
+	}
+	return 1;
+}
+
 int X68000_HDDFindOwningSlot( const long excludeSlot, const char* filename )
 {
 	return SASI_HDDOwningSlot((int)excludeSlot, filename);
 }
 
-void X68000_LoadHDD( const long slot, const char* filename )
+int X68000_LoadHDD( const long slot, const char* filename )
 {
 	printf("X68000_LoadHDD( %ld, \"%s\" )\n", slot, filename);
-	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
-		return;
+	if (slot < 0 || slot >= SASI_HDD_SLOTS || filename == NULL || filename[0] == '\0') {
+		return 0;
 	}
-	if (SASI_HDDOwningSlot((int)slot, filename) >= 0) {
-		printf("X68000_LoadHDD: refusing duplicate mount of \"%s\" in slot %ld\n", filename, slot);
-		return;
+	if (s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] == NULL || s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] <= 0) {
+		printf("X68000_LoadHDD: HDD buffer not initialized for slot %ld (%s)\n", slot, filename);
+		return 0;
 	}
-
-	// The buffer now holds this file's image: saves write it back here.
-	if (s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] != NULL && s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] > 0) {
-		if (!SASI_HDDBind((int)slot, filename)) {
-			printf("X68000_LoadHDD: refusing mount of \"%s\" in slot %ld\n", filename, slot);
-			return;
-		}
-	} else {
-		SASI_HDDBind((int)slot, NULL);
-		printf("Warning: HDD buffer not initialized for: %s\n", filename);
+	// Atomically check ownership and bind under s_hdd_save_lock before updating Config.HDImage.
+	if (!SASI_HDDBind((int)slot, filename)) {
+		printf("X68000_LoadHDD: refusing mount of \"%s\" in slot %ld\n", filename, slot);
+		return 0;
 	}
 
 	strncpy(Config.HDImage[slot], filename, MAX_PATH - 1);
@@ -1623,6 +1649,7 @@ void X68000_LoadHDD( const long slot, const char* filename )
 			filename, s_disk_image_buffer[HDD_BUFFER_INDEX(slot)], s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)]);
 		DebugLog(dbg2);
 	}
+	return 1;
 }
 
 void X68000_EjectHDD( const long slot )
@@ -1633,6 +1660,7 @@ void X68000_EjectHDD( const long slot )
 	}
 	Config.HDImage[slot][0] = '\0';
 	SASI_HDDUnbind((int)slot);
+	SASI_ClearDirtyFlag((int)slot);
 }
 
 const int X68000_IsHDDReady( const long slot )
@@ -1667,7 +1695,8 @@ int X68000_SaveHDDSlot( const long slot )
 	if (g_storage_bus_mode == 2) {
 		return 1;
 	}
-	return (SASI_HDDSave((int)slot) != SASI_HDD_SAVE_FAILED) ? 1 : 0;
+	int res = SASI_HDDSave((int)slot);
+	return (res == SASI_HDD_SAVE_OK || res == SASI_HDD_SAVE_CLEAN) ? 1 : 0;
 }
 
 const int X68000_IsHDDDirty( const long slot )
@@ -1751,16 +1780,19 @@ int X68000_SCSI_Mount(int host, int id, const char* path, int flags)
 		return 0;
 	}
 
+	// Keep SASI metadata/binding in sync as a compatibility fallback before
+	// publishing SCSI ID 0. Refuse if HD0 cannot be bound (e.g. duplicate file).
+	if (!X68000_LoadHDD(0, path)) {
+		printf("X68000_SCSI_Mount: HD0 bind refused for %s\n", path);
+		return 0;
+	}
+
 	g_storage_bus_mode = 1;
 	Memory_SetSCSIMode();
 	SCSI_InvalidateTransferCache();
 	g_scsi0_mounted = 1;
 	strncpy(g_scsi0_path, path, MAX_PATH - 1);
 	g_scsi0_path[MAX_PATH - 1] = '\0';
-	// Keep SASI metadata in sync as a compatibility fallback.
-	// Some Human68k builds still probe SASI path during late init even
-	// when SCSI boot was used; clearing this state breaks COMMAND load.
-	X68000_LoadHDD(0, path);
 	X68000_AppendSCSILog("SCSI_MOUNT OK");
 
 	return 1;

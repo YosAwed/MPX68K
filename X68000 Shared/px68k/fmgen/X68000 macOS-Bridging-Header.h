@@ -6,8 +6,12 @@
 void X68000_Init( const long samplingrate);
 void X68000_Update(const long clockMHz, const long vsync );
 void X68000_LoadFDD( const long drive, const char* filename );
-void X68000_LoadHDD( const long slot, const char* filename );
+int X68000_LoadHDD( const long slot, const char* filename );
 int X68000_HDDFindOwningSlot( const long excludeSlot, const char* filename );
+unsigned char* X68000_AllocHDDStagingBuffer( const long size );
+void X68000_FreeHDDStagingBuffer( unsigned char* buffer );
+int X68000_CommitHDDImage( const long slot, unsigned char* stagedBuffer, const long size, const char* filename,
+                           int hasIdentity, unsigned long long dev, unsigned long long ino );
 unsigned char* X68000_GetHDDImageBufferPointer( const long slot, const long size );
 unsigned char* X68000_GetDiskImageBufferPointer( const long drive, const long size );
 void X68000_Reset();

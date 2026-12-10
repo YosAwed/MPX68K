@@ -81,13 +81,20 @@ class X68Security {
         return fileSize
     }
 
-    /// ファイル内容を指定ポインタへチャンクコピー
+    /// ファイル内容を指定ポインタへチャンクコピーし、読み込み元のファイル実体(dev, ino)を返す
+    @discardableResult
     static func streamFileContents(_ url: URL,
                                    to pointer: UnsafeMutablePointer<UInt8>,
                                    expectedSize: Int64,
-                                   chunkSize: Int = 1024 * 1024) throws {
+                                   chunkSize: Int = 1024 * 1024) throws -> (dev: UInt64, ino: UInt64)? {
         let fileHandle = try FileHandle(forReadingFrom: url)
         defer { try? fileHandle.close() }
+
+        var st = stat()
+        let identity: (dev: UInt64, ino: UInt64)? =
+            (fstat(fileHandle.fileDescriptor, &st) == 0)
+            ? (UInt64(st.st_dev), UInt64(st.st_ino))
+            : nil
 
         var bytesCopied: Int64 = 0
         while bytesCopied < expectedSize {
@@ -110,6 +117,7 @@ class X68Security {
                 "Streamed bytes mismatch for \(url.lastPathComponent): expected \(expectedSize), got \(bytesCopied)"
             )
         }
+        return identity
     }
     
     /// ROMファイルの検証

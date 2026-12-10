@@ -132,7 +132,9 @@ static int SASI_IsSlotReady(int slot)
 }
 
 static BYTE s_Sasi_dirty_flag[SASI_HDD_SLOTS] = {0}; // Per-slot: buffer differs from its image file
+static unsigned int s_hdd_generation[SASI_HDD_SLOTS] = {0}; // Incremented on bind/unbind/install
 static int s_Sasi_slot = 0;                          // Slot of the command in progress
+static unsigned int s_Sasi_cmd_generation = 0;       // Slot generation when command started
 
 // Get number of sectors for specified slot
 static DWORD SASI_GetSectorCount(int slot) {
@@ -179,6 +181,9 @@ typedef struct {
 	char  path[MAX_PATH];
 	BYTE* buffer;
 	long  size;
+	int   has_identity;
+	dev_t dev;
+	ino_t ino;
 } HddBinding;
 
 static pthread_mutex_t s_hdd_save_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -189,11 +194,65 @@ static void SASI_HDDClearBinding(int slot)
 	s_hdd_bound[slot].path[0] = '\0';
 	s_hdd_bound[slot].buffer = NULL;
 	s_hdd_bound[slot].size = 0;
+	s_hdd_bound[slot].has_identity = 0;
+	s_hdd_bound[slot].dev = 0;
+	s_hdd_bound[slot].ino = 0;
+	s_hdd_generation[slot]++;
+}
+
+static int SASI_IdentityMatchesBinding(const HddBinding* bound, int has_id, dev_t dev, ino_t ino, const char* path)
+{
+	struct stat sb;
+	struct stat sp;
+	int have_sp = 0;
+	if (!bound || bound->path[0] == '\0') {
+		return 0;
+	}
+	if (has_id) {
+		if (bound->has_identity && bound->dev == dev && bound->ino == ino) {
+			return 1;
+		}
+		if (stat(bound->path, &sb) == 0 && sb.st_dev == dev && sb.st_ino == ino) {
+			return 1;
+		}
+	}
+	if (path && path[0] != '\0') {
+		if (stat(path, &sp) == 0) {
+			have_sp = 1;
+			if (bound->has_identity && bound->dev == sp.st_dev && bound->ino == sp.st_ino) {
+				return 1;
+			}
+		}
+		if (have_sp && stat(bound->path, &sb) == 0) {
+			return sb.st_dev == sp.st_dev && sb.st_ino == sp.st_ino;
+		}
+		if (strcmp(bound->path, path) == 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int SASI_HDDOwningSlotLocked(int exclude_slot, const char* path, int has_id, dev_t dev, ino_t ino)
+{
+	if ((!path || !path[0]) && !has_id) {
+		return -1;
+	}
+	for (int other = 0; other < SASI_HDD_SLOTS; other++) {
+		if (other == exclude_slot) {
+			continue;
+		}
+		if (SASI_IdentityMatchesBinding(&s_hdd_bound[other], has_id, dev, ino, path)) {
+			return other;
+		}
+	}
+	return -1;
 }
 
 static int SASI_HDDSaveLocked(int slot)
 {
 	FILE* fp;
+	struct stat st;
 	long fileSize;
 	size_t written;
 	HddBinding* bound = &s_hdd_bound[slot];
@@ -207,13 +266,29 @@ static int SASI_HDDSaveLocked(int slot)
 		return SASI_HDD_SAVE_UNBOUND;
 	}
 	// Overwrite in place: never create or truncate the file. A file that
-	// is gone or has changed size is not the image this buffer came from.
+	// is gone, replaced with another inode, or changed size is not the image
+	// this buffer came from.
 	fp = fopen(bound->path, "r+b");
 	if (fp == NULL) {
 		printf("SASI_HDDSave: cannot open %s for writing\n", bound->path);
 		return SASI_HDD_SAVE_FAILED;
 	}
-	if (fseek(fp, 0, SEEK_END) != 0 || (fileSize = ftell(fp)) != bound->size) {
+	if (fstat(fileno(fp), &st) != 0) {
+		printf("SASI_HDDSave: cannot stat open file %s - not saved\n", bound->path);
+		fclose(fp);
+		return SASI_HDD_SAVE_FAILED;
+	}
+	if (bound->has_identity && (st.st_dev != bound->dev || st.st_ino != bound->ino)) {
+		printf("SASI_HDDSave: %s inode changed since mount - not saved\n", bound->path);
+		fclose(fp);
+		return SASI_HDD_SAVE_FAILED;
+	}
+	if (SASI_HDDOwningSlotLocked(slot, NULL, 1, st.st_dev, st.st_ino) >= 0) {
+		printf("SASI_HDDSave: %s now points to another mounted slot's file - not saved\n", bound->path);
+		fclose(fp);
+		return SASI_HDD_SAVE_FAILED;
+	}
+	if (fseek(fp, 0, SEEK_END) != 0 || (fileSize = ftell(fp)) != bound->size || (long)st.st_size != bound->size) {
 		printf("SASI_HDDSave: %s is not %ld bytes - not saved\n", bound->path, bound->size);
 		fclose(fp);
 		return SASI_HDD_SAVE_FAILED;
@@ -233,42 +308,32 @@ static int SASI_HDDSaveLocked(int slot)
 	return SASI_HDD_SAVE_OK;
 }
 
-static int SASI_SameFile(const char* a, const char* b)
-{
-	struct stat sa;
-	struct stat sb;
-	if (!a || !b || !a[0] || !b[0]) {
-		return 0;
-	}
-	if (stat(a, &sa) == 0 && stat(b, &sb) == 0) {
-		return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
-	}
-	return strcmp(a, b) == 0;
-}
-
-static int SASI_HDDOwningSlotLocked(int exclude_slot, const char* path)
-{
-	if (!path || !path[0]) {
-		return -1;
-	}
-	for (int other = 0; other < SASI_HDD_SLOTS; other++) {
-		if (other == exclude_slot) {
-			continue;
-		}
-		if (s_hdd_bound[other].path[0] != '\0' && SASI_SameFile(s_hdd_bound[other].path, path)) {
-			return other;
-		}
-	}
-	return -1;
-}
-
 int SASI_HDDOwningSlot(int exclude_slot, const char* path)
 {
 	int owner;
 	pthread_mutex_lock(&s_hdd_save_lock);
-	owner = SASI_HDDOwningSlotLocked(exclude_slot, path);
+	owner = SASI_HDDOwningSlotLocked(exclude_slot, path, 0, 0, 0);
 	pthread_mutex_unlock(&s_hdd_save_lock);
 	return owner;
+}
+
+static void SASI_RecordBindingIdentity(HddBinding* bound, const char* path,
+                                       int has_identity, dev_t dev, ino_t ino)
+{
+	struct stat st;
+	if (has_identity) {
+		bound->has_identity = 1;
+		bound->dev = dev;
+		bound->ino = ino;
+	} else if (path != NULL && stat(path, &st) == 0) {
+		bound->has_identity = 1;
+		bound->dev = st.st_dev;
+		bound->ino = st.st_ino;
+	} else {
+		bound->has_identity = 0;
+		bound->dev = 0;
+		bound->ino = 0;
+	}
 }
 
 // The image in slot's buffer was read from path: bind them.
@@ -282,7 +347,7 @@ int SASI_HDDBind(int slot, const char* path)
 	}
 	pthread_mutex_lock(&s_hdd_save_lock);
 	if (path != NULL && path[0] != '\0' && s_disk_image_buffer[index] != NULL && s_disk_image_buffer_size[index] > 0) {
-		int owner = SASI_HDDOwningSlotLocked(slot, path);
+		int owner = SASI_HDDOwningSlotLocked(slot, path, 0, 0, 0);
 		if (owner >= 0) {
 			printf("SASI_HDDBind: refusing duplicate mount of %s in slot %d (already owned by slot %d)\n",
 			       path, slot, owner);
@@ -293,6 +358,8 @@ int SASI_HDDBind(int slot, const char* path)
 		// it matches it (anything written while it was being read is not
 		// part of either image). Binding the same buffer again keeps its
 		// pending writes.
+		int same_binding = (s_hdd_bound[slot].buffer == s_disk_image_buffer[index] &&
+		                    strcmp(s_hdd_bound[slot].path, path) == 0);
 		if (s_hdd_bound[slot].buffer != s_disk_image_buffer[index]) {
 			s_Sasi_dirty_flag[slot] = 0;
 		}
@@ -300,6 +367,10 @@ int SASI_HDDBind(int slot, const char* path)
 		s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
 		s_hdd_bound[slot].buffer = s_disk_image_buffer[index];
 		s_hdd_bound[slot].size = s_disk_image_buffer_size[index];
+		if (!(same_binding && s_hdd_bound[slot].has_identity)) {
+			SASI_RecordBindingIdentity(&s_hdd_bound[slot], path, 0, 0, 0);
+		}
+		s_hdd_generation[slot]++;
 		pthread_mutex_unlock(&s_hdd_save_lock);
 		return 1;
 	} else {
@@ -332,20 +403,80 @@ int SASI_HDDSave(int slot)
 	return result;
 }
 
-// Saves every slot with pending writes. FAILED if any slot failed, else OK
-// if any slot was written, else CLEAN.
+// Saves every slot with pending writes. FAILED if any dirty slot failed or had
+// no binding, else OK if any slot was written, else CLEAN.
 int SASI_HDDSaveAll(void)
 {
 	int result = SASI_HDD_SAVE_CLEAN;
 	for (int slot = 0; slot < SASI_HDD_SLOTS; slot++) {
 		int slotResult = SASI_HDDSave(slot);
-		if (slotResult == SASI_HDD_SAVE_FAILED) {
+		if (slotResult == SASI_HDD_SAVE_FAILED || slotResult == SASI_HDD_SAVE_UNBOUND) {
 			result = SASI_HDD_SAVE_FAILED;
 		} else if (slotResult == SASI_HDD_SAVE_OK && result == SASI_HDD_SAVE_CLEAN) {
 			result = SASI_HDD_SAVE_OK;
 		}
 	}
 	return result;
+}
+
+BYTE* SASI_HDDAllocStagingBuffer(long size)
+{
+	if (size <= 0) {
+		return NULL;
+	}
+	return (BYTE*)malloc((size_t)size);
+}
+
+void SASI_HDDFreeStagingBuffer(BYTE* buffer)
+{
+	if (buffer != NULL) {
+		free(buffer);
+	}
+}
+
+// Atomically validates ownership, saves any pending writes in slot, installs
+// staged_buffer as slot's live image, and binds it to path (with file identity).
+// Returns 1 on success (taking ownership of staged_buffer). Returns 0 on
+// refusal/failure without modifying slot's live buffer, binding, or dirty flag
+// (caller retains ownership of staged_buffer and must free it).
+int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* path,
+                        int has_identity, unsigned long long dev, unsigned long long ino)
+{
+	int index = HDD_BUFFER_INDEX(slot);
+	int owner;
+	int saveRes;
+	if (slot < 0 || slot >= SASI_HDD_SLOTS || staged_buffer == NULL || size <= 0 || path == NULL || path[0] == '\0') {
+		return 0;
+	}
+	pthread_mutex_lock(&s_hdd_save_lock);
+	owner = SASI_HDDOwningSlotLocked(slot, path, has_identity, (dev_t)dev, (ino_t)ino);
+	if (owner >= 0) {
+		printf("SASI_HDDCommitImage: refusing duplicate mount of %s in slot %d (already owned by slot %d)\n",
+		       path, slot, owner);
+		pthread_mutex_unlock(&s_hdd_save_lock);
+		return 0;
+	}
+	saveRes = SASI_HDDSaveLocked(slot);
+	if (saveRes == SASI_HDD_SAVE_FAILED ||
+	    (saveRes == SASI_HDD_SAVE_UNBOUND && Config.HDImage[slot][0] != '\0')) {
+		printf("SASI_HDDCommitImage: unsaved HDD writes in slot %d could not be saved - commit refused\n", slot);
+		pthread_mutex_unlock(&s_hdd_save_lock);
+		return 0;
+	}
+	if (s_disk_image_buffer[index] != NULL) {
+		free(s_disk_image_buffer[index]);
+	}
+	s_disk_image_buffer[index] = staged_buffer;
+	s_disk_image_buffer_size[index] = size;
+	s_Sasi_dirty_flag[slot] = 0;
+	strncpy(s_hdd_bound[slot].path, path, MAX_PATH - 1);
+	s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
+	s_hdd_bound[slot].buffer = staged_buffer;
+	s_hdd_bound[slot].size = size;
+	SASI_RecordBindingIdentity(&s_hdd_bound[slot], path, has_identity, (dev_t)dev, (ino_t)ino);
+	s_hdd_generation[slot]++;
+	pthread_mutex_unlock(&s_hdd_save_lock);
+	return 1;
 }
 
 // Replaces slot's HDD buffer with a new one of size bytes (contents
@@ -445,8 +576,8 @@ fclose(fp_trace);
 }
 	ZeroMemory(SASI_Buf, 256);
 
-	if (!SASI_IsSlotReady(s_Sasi_slot)) {
-		return -1;  // Slot not ready (unmounted / ejected)
+	if (!SASI_IsSlotReady(s_Sasi_slot) || s_hdd_generation[s_Sasi_slot] != s_Sasi_cmd_generation) {
+		return -1;  // Slot not ready or media changed mid-command
 	}
 
 	// Check if HDD buffer is valid
@@ -480,8 +611,8 @@ short SASI_Flush(void)
 	DWORD offset = SASI_Sector << 8;  // sector * 256
 	int index = HDD_BUFFER_INDEX(s_Sasi_slot);
 
-	if (!SASI_IsSlotReady(s_Sasi_slot)) {
-		return -1;  // Slot not ready (unmounted / ejected)
+	if (!SASI_IsSlotReady(s_Sasi_slot) || s_hdd_generation[s_Sasi_slot] != s_Sasi_cmd_generation) {
+		return -1;  // Slot not ready or media changed mid-command
 	}
 
 	// Check if HDD buffer is valid
@@ -644,6 +775,8 @@ void SASI_CheckCmd(void)
 		return;
 	}
 	s_Sasi_slot = SASI_ResolveSlot(SASI_Device, SASI_Unit);
+	s_Sasi_cmd_generation = (s_Sasi_slot >= 0 && s_Sasi_slot < SASI_HDD_SLOTS)
+	                        ? s_hdd_generation[s_Sasi_slot] : 0;
 
 	switch(SASI_Cmd[0])
 	{
