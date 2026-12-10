@@ -969,8 +969,9 @@ class GameViewController: NSViewController {
         gameScene?.ejectHDD(slot: 0)
     }
 
-    func ejectHDD(slot: Int) {
-        gameScene?.ejectHDD(slot: slot)
+    @discardableResult
+    func ejectHDD(slot: Int, allowDiscardPrompt: Bool = true) -> Bool {
+        return gameScene?.ejectHDD(slot: slot, allowDiscardPrompt: allowDiscardPrompt) ?? false
     }
     
     /// Sizes offered for a new SCSI (ID 0) image, all within what Human68k

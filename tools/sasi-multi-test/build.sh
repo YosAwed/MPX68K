@@ -18,6 +18,6 @@ fi
 
 # XDF = raw 2HD dump: 77 cylinders x 2 heads x 8 sectors x 1024 bytes
 rm -f sasimultitest.xdf
-dd if=/dev/zero of=sasimultitest.xdf bs=1024 count=1232 status=none
-dd if=sasimultitest.bin of=sasimultitest.xdf conv=notrunc status=none
+dd if=/dev/zero of=sasimultitest.xdf bs=1024 count=1232
+dd if=sasimultitest.bin of=sasimultitest.xdf conv=notrunc
 echo "sasimultitest.xdf ready ($size bytes of boot code)"

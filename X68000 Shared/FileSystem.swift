@@ -673,6 +673,12 @@ public class DiskStateManager {
     }
 
     private func mountPreparedHDDImage(_ prepared: PreparedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
+        let owningSlot = X68000_HDDFindOwningSlot(hddState.slot, prepared.filePath)
+        if owningSlot >= 0 {
+            warningLog("Refusing duplicate HDD restore for HD\(hddState.slot): \(prepared.filePath) is already mounted in HD\(owningSlot)", category: .fileSystem)
+            return false
+        }
+
         let extname = URL(fileURLWithPath: prepared.filePath).pathExtension.lowercased()
 
         guard let p = X68000_GetHDDImageBufferPointer(hddState.slot, Int(prepared.fileSize)) else {

@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 char SASI_Name[16][MAX_PATH];
 BYTE SASI_Buf[256];
@@ -232,15 +233,62 @@ static int SASI_HDDSaveLocked(int slot)
 	return SASI_HDD_SAVE_OK;
 }
 
+static int SASI_SameFile(const char* a, const char* b)
+{
+	struct stat sa;
+	struct stat sb;
+	if (!a || !b || !a[0] || !b[0]) {
+		return 0;
+	}
+	if (stat(a, &sa) == 0 && stat(b, &sb) == 0) {
+		return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+	}
+	return strcmp(a, b) == 0;
+}
+
+static int SASI_HDDOwningSlotLocked(int exclude_slot, const char* path)
+{
+	if (!path || !path[0]) {
+		return -1;
+	}
+	for (int other = 0; other < SASI_HDD_SLOTS; other++) {
+		if (other == exclude_slot) {
+			continue;
+		}
+		if (s_hdd_bound[other].path[0] != '\0' && SASI_SameFile(s_hdd_bound[other].path, path)) {
+			return other;
+		}
+	}
+	return -1;
+}
+
+int SASI_HDDOwningSlot(int exclude_slot, const char* path)
+{
+	int owner;
+	pthread_mutex_lock(&s_hdd_save_lock);
+	owner = SASI_HDDOwningSlotLocked(exclude_slot, path);
+	pthread_mutex_unlock(&s_hdd_save_lock);
+	return owner;
+}
+
 // The image in slot's buffer was read from path: bind them.
-void SASI_HDDBind(int slot, const char* path)
+// Returns 1 on success, or 0 if slot is invalid or another slot already owns
+// the same backing file (checked by file identity).
+int SASI_HDDBind(int slot, const char* path)
 {
 	int index = HDD_BUFFER_INDEX(slot);
 	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
-		return;
+		return 0;
 	}
 	pthread_mutex_lock(&s_hdd_save_lock);
-	if (path != NULL && s_disk_image_buffer[index] != NULL && s_disk_image_buffer_size[index] > 0) {
+	if (path != NULL && path[0] != '\0' && s_disk_image_buffer[index] != NULL && s_disk_image_buffer_size[index] > 0) {
+		int owner = SASI_HDDOwningSlotLocked(slot, path);
+		if (owner >= 0) {
+			printf("SASI_HDDBind: refusing duplicate mount of %s in slot %d (already owned by slot %d)\n",
+			       path, slot, owner);
+			pthread_mutex_unlock(&s_hdd_save_lock);
+			return 0;
+		}
 		// A buffer bound for the first time was just read from the file, so
 		// it matches it (anything written while it was being read is not
 		// part of either image). Binding the same buffer again keeps its
@@ -252,10 +300,13 @@ void SASI_HDDBind(int slot, const char* path)
 		s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
 		s_hdd_bound[slot].buffer = s_disk_image_buffer[index];
 		s_hdd_bound[slot].size = s_disk_image_buffer_size[index];
+		pthread_mutex_unlock(&s_hdd_save_lock);
+		return 1;
 	} else {
 		SASI_HDDClearBinding(slot);
+		pthread_mutex_unlock(&s_hdd_save_lock);
+		return (path == NULL || path[0] == '\0') ? 1 : 0;
 	}
-	pthread_mutex_unlock(&s_hdd_save_lock);
 }
 
 // The image was ejected: later writes to the buffer belong to no file.
@@ -394,6 +445,10 @@ fclose(fp_trace);
 }
 	ZeroMemory(SASI_Buf, 256);
 
+	if (!SASI_IsSlotReady(s_Sasi_slot)) {
+		return -1;  // Slot not ready (unmounted / ejected)
+	}
+
 	// Check if HDD buffer is valid
 	if (s_disk_image_buffer[index] == NULL) {
 		return -1;  // No HDD loaded
@@ -424,6 +479,10 @@ short SASI_Flush(void)
 	// Swift side saves the buffer to file when needed
 	DWORD offset = SASI_Sector << 8;  // sector * 256
 	int index = HDD_BUFFER_INDEX(s_Sasi_slot);
+
+	if (!SASI_IsSlotReady(s_Sasi_slot)) {
+		return -1;  // Slot not ready (unmounted / ejected)
+	}
 
 	// Check if HDD buffer is valid
 	if (s_disk_image_buffer[index] == NULL) {
@@ -497,7 +556,7 @@ BYTE FASTCALL SASI_Read(DWORD adr)
 					SASI_BufPtr = 0;
 					SASI_BufSize = 256;  // Reset to normal sector size for subsequent reads
 					result = SASI_Seek();	// 次のセクタをバッファに読む
-					if (!result)		// result=0：イメージの最後（＝無効なセクタ）なら
+					if (result <= 0)		// result<=0：無効セクタまたは未準備スロット
 					{
 						SASI_Error = 0x0f;
 						SASI_Phase++;
@@ -870,21 +929,29 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 			if (SASI_BufPtr>=SASI_BufSize)
 			{
 				result = SASI_Flush();		// 現在のバッファを書き出す
-				SASI_Blocks--;
-				if (SASI_Blocks)		// まだ書くブロックがある？
+				if (result <= 0)
 				{
-					SASI_Sector++;
-					SASI_BufPtr = 0;
-					SASI_BufSize = 256;  // Reset to normal sector size for subsequent writes
-					result = SASI_Seek();	// 次のセクタをバッファに読む
-					if (!result)		// result=0：イメージの最後（＝無効なセクタ）なら
-					{
-						SASI_Error = 0x0f;
-						SASI_Phase++;
-					}
+					SASI_Error = 0x0f;
+					SASI_Phase++;
 				}
 				else
-					SASI_Phase++;		// 指定ブロックのライト完了
+				{
+					SASI_Blocks--;
+					if (SASI_Blocks)		// まだ書くブロックがある？
+					{
+						SASI_Sector++;
+						SASI_BufPtr = 0;
+						SASI_BufSize = 256;  // Reset to normal sector size for subsequent writes
+						result = SASI_Seek();	// 次のセクタをバッファに読む
+						if (result <= 0)		// result<=0：無効セクタまたは未準備スロット
+						{
+							SASI_Error = 0x0f;
+							SASI_Phase++;
+						}
+					}
+					else
+						SASI_Phase++;		// 指定ブロックのライト完了
+				}
 			}
 		}
 		else if (SASI_Phase==10)

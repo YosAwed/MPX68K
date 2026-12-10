@@ -1584,17 +1584,35 @@ const char* X68000_GetFDDFilename( const long drive )
 BYTE* X68000_GetHDDImageBufferPointer( const long slot, const long size ){
 	return SASI_HDDReplaceBuffer( (int)slot, size );
 }
+int X68000_HDDFindOwningSlot( const long excludeSlot, const char* filename )
+{
+	return SASI_HDDOwningSlot((int)excludeSlot, filename);
+}
+
 void X68000_LoadHDD( const long slot, const char* filename )
 {
 	printf("X68000_LoadHDD( %ld, \"%s\" )\n", slot, filename);
 	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
 		return;
 	}
+	if (SASI_HDDOwningSlot((int)slot, filename) >= 0) {
+		printf("X68000_LoadHDD: refusing duplicate mount of \"%s\" in slot %ld\n", filename, slot);
+		return;
+	}
+
+	// The buffer now holds this file's image: saves write it back here.
+	if (s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] != NULL && s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] > 0) {
+		if (!SASI_HDDBind((int)slot, filename)) {
+			printf("X68000_LoadHDD: refusing mount of \"%s\" in slot %ld\n", filename, slot);
+			return;
+		}
+	} else {
+		SASI_HDDBind((int)slot, NULL);
+		printf("Warning: HDD buffer not initialized for: %s\n", filename);
+	}
 
 	strncpy(Config.HDImage[slot], filename, MAX_PATH - 1);
 	Config.HDImage[slot][MAX_PATH - 1] = '\0';
-	// The buffer now holds this file's image: saves write it back here.
-	SASI_HDDBind((int)slot, filename);
 
 	// SRAM boot device is managed by SRAM.DAT / SRAM_Init.
 	// Do NOT force $80 here - respect the user's SWITCH.X settings.
@@ -1604,10 +1622,6 @@ void X68000_LoadHDD( const long slot, const char* filename )
 			slot, (unsigned)SRAM[0x18 ^ 1],
 			filename, s_disk_image_buffer[HDD_BUFFER_INDEX(slot)], s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)]);
 		DebugLog(dbg2);
-	}
-
-	if (s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] == NULL || s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] <= 0) {
-		printf("Warning: HDD buffer not initialized for: %s\n", filename);
 	}
 }
 
@@ -1637,15 +1651,23 @@ const char* X68000_GetHDDFilename( const long slot )
 	return Config.HDImage[slot];
 }
 
-void X68000_SaveHDD()
+int X68000_SaveHDD()
 {
 	// Writes the guest's changes back to the image files the buffers were
 	// read from, and only when there are changes (this runs on every app
 	// deactivation via saveSRAM). SCSI-U writes go straight to the device.
 	if (g_storage_bus_mode == 2) {
-		return;
+		return 1;
 	}
-	SASI_HDDSaveAll();
+	return (SASI_HDDSaveAll() != SASI_HDD_SAVE_FAILED) ? 1 : 0;
+}
+
+int X68000_SaveHDDSlot( const long slot )
+{
+	if (g_storage_bus_mode == 2) {
+		return 1;
+	}
+	return (SASI_HDDSave((int)slot) != SASI_HDD_SAVE_FAILED) ? 1 : 0;
 }
 
 const int X68000_IsHDDDirty( const long slot )
