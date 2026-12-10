@@ -516,6 +516,18 @@ Memory_VecPostWriteCheck(DWORD addr)
 /*
  * write function
  */
+
+// DMA_Exec clears BusErrFlag before each transfer, so a nonzero flag here
+// means this transfer's source read faulted. wm_main already drops the write;
+// the word and dword paths must also return before their alignment check, or
+// an odd destination ORs 4 into the flag (1 -> 5, 3 -> 7), a value DMA_Exec
+// does not handle, and the source error is never reported.
+static int
+dma_source_faulted(void)
+{
+	return BusErrFlag != 0;
+}
+
 static void
 wm_dma(DWORD addr, BYTE val)
 {
@@ -538,6 +550,8 @@ dma_writemem24_word(DWORD addr, WORD val)
 {
 
 	MemByteAccess = 0;
+	if (dma_source_faulted())
+		return;
 
 	if (addr & 1) {
 		BusErrFlag |= 4;
@@ -553,6 +567,8 @@ dma_writemem24_dword(DWORD addr, DWORD val)
 {
 
 	MemByteAccess = 0;
+	if (dma_source_faulted())
+		return;
 
 	if (addr & 1) {
 		BusErrFlag |= 4;
@@ -761,7 +777,7 @@ dma_readmem24_dword(DWORD addr)
 		return 0;
 	}
 
-	v = rm_dma(addr++) << 24;
+	v = (DWORD)rm_dma(addr++) << 24;
 	v |= rm_dma(addr++) << 16;
 	v |= rm_dma(addr++) << 8;
 	v |= rm_dma(addr);

@@ -163,16 +163,28 @@ fclose(fp);
 				}
 				DMA[ch].CSR |= 0x08;
 				if ( (DMA[ch].OCR&8)/*&&(!DMA[ch].MTC)*/ ) {	// アレイ／リンクアレイチェイン
+					BusErrFlag = 0;
 					DMA[ch].MAR = dma_readmem24_dword(DMA[ch].BAR)&0xffffff;
 					DMA[ch].MTC = dma_readmem24_word(DMA[ch].BAR+4);
 					if (DMA[ch].OCR&4) {
 						DMA[ch].BAR = dma_readmem24_dword(DMA[ch].BAR+6);
 					} else {
 						DMA[ch].BAR += 6;
-						if ( !DMA[ch].BTC ) {			// これもカウントエラー
+					}
+					// 最初のディスクリプタが読めなかった：転送を始めずにベースアドレスのエラーにする
+					// （2つ目以降のディスクリプタと同じ扱い）。フラグを残すと CPU の書き込み側
+					// （cpu_writemem24 の BusErrFlag&2）がバスエラー例外と取り違える
+					if ( BusErrFlag ) {
+						if ( BusErrFlag==1 )
+							DMAERR(ch,0x0b)
+						else
+							DMAERR(ch,0x07)
+						BusErrFlag = 0;
+						break;
+					}
+					if ( !(DMA[ch].OCR&4) && !DMA[ch].BTC ) {	// これもカウントエラー
 						DMAERR(ch,0x0f)
-							break;
-						}
+						break;
 					}
 				}
 				if ( !DMA[ch].MTC ) {					// カウントエラー
