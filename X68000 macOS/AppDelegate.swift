@@ -73,6 +73,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
 
     // Storage bus / SCSI ID0 cached state
     private var cachedStorageBusMode: Int = 0 // 0=SASI,1=SCSI image,2=SCSI-U
+    // Per-target open/eject token so a superseded async open cannot overwrite
+    // a newer selection or mount after an eject on that same SCSI ID.
+    private var scsiTargetOpenTokens: [Int: UInt64] = [:]
+
+    @discardableResult
+    private func advanceSCSITargetOpenToken(for id: Int) -> UInt64 {
+        let next = (scsiTargetOpenTokens[id] ?? 0) &+ 1
+        scsiTargetOpenTokens[id] = next
+        return next
+    }
     private var cachedSCSIReady0: Bool = false
     private var cachedSCSIFilename0: String? = nil
     private var storageRestoreRetryCount: Int = 0
@@ -198,8 +208,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
 
     private func coreMountSCSI0(path: String) -> Bool {
         appendSCSILog("MAC_RESTORE_MOUNT begin path=\(path)")
-        if !preloadSCSIImageBuffer(path: path) {
+        guard let staged = stageSCSIImageBuffer(path: path) else {
             appendSCSILog("MAC_RESTORE_MOUNT preload_failed path=\(path)")
+            return false
+        }
+        guard X68000_CommitHDDImage(
+            0,
+            staged.buffer,
+            Int(staged.size),
+            path,
+            staged.identity != nil ? 1 : 0,
+            staged.identity?.dev ?? 0,
+            staged.identity?.ino ?? 0
+        ) != 0 else {
+            X68000_FreeHDDStagingBuffer(staged.buffer)
+            appendSCSILog("MAC_RESTORE_MOUNT commit_refused path=\(path)")
             return false
         }
         let result = X68000_SCSI_Mount(0, 0, path, 0)
@@ -216,27 +239,45 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         }
     }
 
-    private func preloadSCSIImageBuffer(path: String) -> Bool {
+    private func stageSCSIImageBuffer(path: String) -> (buffer: UnsafeMutablePointer<UInt8>, size: Int64, identity: (dev: UInt64, ino: UInt64)?)? {
         let fileURL = URL(fileURLWithPath: path)
         guard let fileSize = preloadSCSIImageData(url: fileURL) else {
-            return false
+            return nil
         }
 
-        guard let p = X68000_GetDiskImageBufferPointer(4, Int(fileSize)) else {
-            errorLog("Failed to get SCSI preload buffer pointer", category: .fileSystem)
-            return false
+        guard let staged = X68000_AllocHDDStagingBuffer(Int(fileSize)) else {
+            errorLog("Failed to allocate SCSI staging buffer", category: .fileSystem)
+            return nil
         }
 
         do {
-            try X68Security.streamFileContents(fileURL, to: p, expectedSize: fileSize)
-            return true
+            let identity = try X68Security.streamFileContents(fileURL, to: staged, expectedSize: fileSize)
+            return (staged, fileSize, identity)
         } catch {
-            errorLog("Failed to stream SCSI image into buffer", error: error, category: .fileSystem)
-            return false
+            X68000_FreeHDDStagingBuffer(staged)
+            errorLog("Failed to stream SCSI image into staging buffer", error: error, category: .fileSystem)
+            return nil
         }
     }
 
+    /// Checked before a mount replaces id's buffer: two buffers of one file
+    /// would each save over the other's writes.
+    private func refuseSCSIImageMountedElsewhere(url: URL, id: Int) -> Bool {
+        guard let other = (0...DiskMountState.scsiDataTargetIDs.upperBound).first(where: {
+            $0 != id && DiskMountState.scsiImagePath(id: $0) == url.path
+        }) else {
+            return false
+        }
+        showSCSIMountFailureAlert(url: url, reason: "このイメージは SCSI ID \(other) にマウントされています。")
+        return true
+    }
+
     private func mountSCSI0Async(url: URL, onMounted: (() -> Void)? = nil) {
+        if refuseSCSIImageMountedElsewhere(url: url, id: 0) {
+            return
+        }
+        let startBusGeneration = GameScene.storageBusTransitionGeneration
+        let openToken = advanceSCSITargetOpenToken(for: 0)
         let accessible = url.startAccessingSecurityScopedResource()
         let bookmarkData = try? url.bookmarkData(
             options: .withSecurityScope,
@@ -252,16 +293,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 return
             }
 
-            // Stream the image into the emulator buffer on the background
-            // queue so large SCSI mounts do not block the main run loop.
-            let bufferReady = self.preloadSCSIImageBuffer(path: url.path)
-
-            if accessible {
-                url.stopAccessingSecurityScopedResource()
-            }
+            // Stream the image into a private staging buffer on the background
+            // queue so large SCSI mounts do not block the main run loop or
+            // disturb any live mounted slot before commit.
+            let staged = self.stageSCSIImageBuffer(path: url.path)
 
             DispatchQueue.main.async {
-                guard bufferReady else {
+                guard GameScene.storageBusTransitionGeneration == startBusGeneration,
+                      self.scsiTargetOpenTokens[0] == openToken else {
+                    if let staged = staged {
+                        X68000_FreeHDDStagingBuffer(staged.buffer)
+                    }
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("Cancelling stale SCSI(ID0) mount: \(url.path)", category: .fileSystem)
+                    return
+                }
+
+                guard let staged = staged else {
+                    if accessible { url.stopAccessingSecurityScopedResource() }
                     self.appendSCSILog("MAC_SCSI_MOUNT preload_failed path=\(url.path)")
                     warningLog("SCSI(ID0) preload failed for \(url.path)", category: .fileSystem)
                     self.showSCSIMountFailureAlert(url: url,
@@ -269,7 +318,46 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                     return
                 }
 
-                X68000_SetStorageBusMode(1)
+                if self.coreGetStorageBusMode() == .sasi {
+                    let sasiSlots = self.mountedSASISlots()
+                    if !sasiSlots.isEmpty {
+                        guard X68000_SaveHDD() != 0 else {
+                            X68000_FreeHDDStagingBuffer(staged.buffer)
+                            if accessible { url.stopAccessingSecurityScopedResource() }
+                            errorLog("Failed to save pending SASI HDD writes before SCSI mount", category: .fileSystem)
+                            self.showSCSIMountFailureAlert(url: url,
+                                                           reason: "SASI ハードディスクの保存に失敗したため、SCSI への切り替えを中止しました。")
+                            return
+                        }
+                        for sasiSlot in sasiSlots where sasiSlot != 0 {
+                            X68000_EjectHDD(sasiSlot)
+                            DiskStateManager.shared.recordHDDEject(slot: sasiSlot)
+                        }
+                    }
+                }
+
+                let committed = X68000_CommitHDDImage(
+                    0,
+                    staged.buffer,
+                    Int(staged.size),
+                    url.path,
+                    staged.identity != nil ? 1 : 0,
+                    staged.identity?.dev ?? 0,
+                    staged.identity?.ino ?? 0
+                ) != 0
+                guard committed else {
+                    X68000_FreeHDDStagingBuffer(staged.buffer)
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("SCSI(ID0) commit refused for \(url.path)", category: .fileSystem)
+                    self.showSCSIMountFailureAlert(url: url,
+                                                   reason: "エミュレータコアがマウントを拒否しました。")
+                    return
+                }
+
+                if self.coreGetStorageBusMode() != .scsi {
+                    GameScene.storageBusTransitionGeneration &+= 1
+                    X68000_SetStorageBusMode(1)
+                }
                 self.appendSCSILog("MAC_SCSI_MOUNT calling X68000_SCSI_Mount path=\(url.path)")
                 let mounted = X68000_SCSI_Mount(0, 0, url.path, 0) != 0
                 self.appendSCSILog("MAC_SCSI_MOUNT result=\(mounted ? 1 : 0)")
@@ -278,7 +366,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                     defaults.scsi0Ready = true
                     defaults.scsi0Filename = url.path
                     defaults.storageBusMode = .scsi
-                    DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                    DiskStateManager.shared.recordHDDMount(url, slot: 0, bookmarkData: bookmarkData)
+                    if accessible {
+                        DiskStateManager.shared.holdMountedHDDAccess(url, slot: 0)
+                    }
                     DiskStateManager.shared.saveCurrentState()
                     NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
                     self.updateMenuOnFileOperation()
@@ -291,12 +382,156 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                     }
                     onMounted?()
                 } else {
+                    if accessible { url.stopAccessingSecurityScopedResource() }
                     warningLog("SCSI(ID0) async mount failed for \(url.path)", category: .fileSystem)
                     self.showSCSIMountFailureAlert(url: url,
                                                    reason: "エミュレータコアがマウントを拒否しました。")
                 }
             }
         }
+    }
+
+    /// Mounts url as the data disk at SCSI ID id (1-6). Unlike ID 0 this
+    /// neither switches the bus nor resets: the disk sits next to the boot disk.
+    private func mountSCSIDataTargetAsync(url: URL, id: Int) {
+        if refuseSCSIImageMountedElsewhere(url: url, id: id) {
+            return
+        }
+        let startBusGeneration = GameScene.storageBusTransitionGeneration
+        let openToken = advanceSCSITargetOpenToken(for: id)
+        let slot = DiskMountState.hddSlot(scsiID: id)
+        let accessible = url.startAccessingSecurityScopedResource()
+        let bookmarkData = try? url.bookmarkData(
+            options: .withSecurityScope,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else {
+                if accessible {
+                    url.stopAccessingSecurityScopedResource()
+                }
+                return
+            }
+
+            // Stage into a private buffer on the background queue so a failed
+            // read never disturbs an already-mounted data target.
+            let staged = self.stageSCSIImageBuffer(path: url.path)
+
+            DispatchQueue.main.async {
+                guard GameScene.storageBusTransitionGeneration == startBusGeneration,
+                      self.coreGetStorageBusMode() == .scsi,
+                      self.scsiTargetOpenTokens[id] == openToken else {
+                    if let staged = staged {
+                        X68000_FreeHDDStagingBuffer(staged.buffer)
+                    }
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("Cancelling stale SCSI(ID\(id)) mount: \(url.path)", category: .fileSystem)
+                    return
+                }
+
+                guard let staged = staged else {
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("SCSI(ID\(id)) preload failed for \(url.path)", category: .fileSystem)
+                    self.showSCSIMountFailureAlert(url: url,
+                                                   reason: "ディスクイメージの読み込みに失敗しました。")
+                    return
+                }
+
+                let committed = X68000_CommitHDDImage(
+                    slot,
+                    staged.buffer,
+                    Int(staged.size),
+                    url.path,
+                    staged.identity != nil ? 1 : 0,
+                    staged.identity?.dev ?? 0,
+                    staged.identity?.ino ?? 0
+                ) != 0
+                guard committed else {
+                    X68000_FreeHDDStagingBuffer(staged.buffer)
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("SCSI(ID\(id)) commit refused for \(url.path)", category: .fileSystem)
+                    self.showSCSIMountFailureAlert(url: url,
+                                                   reason: "エミュレータコアがマウントを拒否しました。")
+                    return
+                }
+
+                guard X68000_SCSI_Mount(0, Int32(id), url.path, 0) != 0 else {
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("SCSI(ID\(id)) mount failed for \(url.path)", category: .fileSystem)
+                    self.showSCSIMountFailureAlert(url: url,
+                                                   reason: "エミュレータコアがマウントを拒否しました。")
+                    return
+                }
+
+                DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
+                if accessible {
+                    DiskStateManager.shared.holdMountedHDDAccess(url, slot: slot)
+                }
+                DiskStateManager.shared.saveCurrentState()
+                NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
+                self.updateMenuOnFileOperation()
+                self.autoSaveDiskStateIfNeeded()
+                infoLog("SCSI(ID\(id)) image mounted: \(url.lastPathComponent)", category: .fileSystem)
+            }
+        }
+    }
+
+    private func anySCSIImageMounted() -> Bool {
+        return (0...DiskMountState.scsiDataTargetIDs.upperBound).contains { X68000_SCSI_IsMounted(0, Int32($0)) != 0 }
+    }
+
+    /// Saves and ejects every SCSI data disk (IDs 1-6); returns false if any
+    /// slot could not be saved or ejected.
+    @discardableResult
+    private func ejectSCSIDataTargets() -> Bool {
+        var allEjected = true
+        for id in DiskMountState.scsiDataTargetIDs where X68000_SCSI_IsMounted(0, Int32(id)) != 0 {
+            let slot = DiskMountState.hddSlot(scsiID: id)
+            if X68000_SaveHDDSlot(slot) != 0 && X68000_SCSI_Eject(0, Int32(id)) != 0 {
+                advanceSCSITargetOpenToken(for: id)
+                DiskStateManager.shared.recordHDDEject(slot: slot)
+            } else {
+                errorLog("Failed to save/eject SCSI(ID\(id))", category: .fileSystem)
+                allEjected = false
+            }
+        }
+        return allEjected
+    }
+
+    /// Saves all pending SCSI HDD writes before ejecting ID 0 and IDs 1-6.
+    /// Keeps mounts intact and alerts the user if saving fails.
+    private func saveAndEjectAllSCSITargets() -> Bool {
+        guard X68000_SaveHDD() != 0 else {
+            errorLog("Failed to save pending SCSI HDD writes before bus switch", category: .fileSystem)
+            showSCSISaveFailureBeforeBusSwitchAlert()
+            return false
+        }
+        if coreGetSCSI0State().ready {
+            guard coreEjectSCSI0() else {
+                errorLog("Failed to eject SCSI(ID0) before bus switch", category: .fileSystem)
+                showSCSISaveFailureBeforeBusSwitchAlert()
+                return false
+            }
+            advanceSCSITargetOpenToken(for: 0)
+            clearPersistedSCSI0State()
+            DiskStateManager.shared.recordHDDEject(slot: 0)
+        }
+        guard ejectSCSIDataTargets() else {
+            showSCSISaveFailureBeforeBusSwitchAlert()
+            return false
+        }
+        return true
+    }
+
+    private func showSCSISaveFailureBeforeBusSwitchAlert() {
+        let alert = NSAlert()
+        alert.messageText = "SCSI ハードディスクの保存に失敗しました"
+        alert.informativeText = "未保存の変更を保護するため、バスモードの切り替えを中止しました。"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     private func preferredSCSIOpenDirectoryURL() -> URL? {
@@ -772,7 +1007,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
 
         hddMenu.addItem(busMenuItem)
 
-        // SCSI Devices submenu (ID 0 only for now).
+        // SASI Drives submenu: one entry per HDD slot (slot = ID * 2 + unit).
+        // As with SCSI Devices, the entries are enabled from menuWillOpen(_:)
+        // (SASI bus only) because NSMenu always enables submenu parents.
+        let sasiDrivesMenuItem = NSMenuItem(title: "SASI Drives", action: nil, keyEquivalent: "")
+        sasiDrivesMenuItem.identifier = NSUserInterfaceItemIdentifier("SASI-drives")
+        let sasiDrivesMenu = NSMenu(title: "SASI Drives")
+        sasiDrivesMenuItem.submenu = sasiDrivesMenu
+
+        for slot in 0..<DiskMountState.usableHDDSlots {
+            let driveItem = NSMenuItem(title: sasiDriveTitle(slot: slot), action: nil, keyEquivalent: "")
+            driveItem.identifier = NSUserInterfaceItemIdentifier("SASI-drive-\(slot)")
+            driveItem.tag = slot
+            let driveMenu = NSMenu(title: "HD\(slot)")
+            driveItem.submenu = driveMenu
+
+            let openItem = NSMenuItem(title: "Open...", action: #selector(openSASIDrive(_:)), keyEquivalent: "")
+            openItem.target = self
+            openItem.tag = slot
+            openItem.identifier = NSUserInterfaceItemIdentifier("SASI-open-\(slot)")
+            driveMenu.addItem(openItem)
+
+            let ejectItem = NSMenuItem(title: "Eject", action: #selector(ejectSASIDrive(_:)), keyEquivalent: "")
+            ejectItem.target = self
+            ejectItem.tag = slot
+            ejectItem.identifier = NSUserInterfaceItemIdentifier("SASI-eject-\(slot)")
+            driveMenu.addItem(ejectItem)
+
+            sasiDrivesMenu.addItem(driveItem)
+        }
+
+        hddMenu.addItem(sasiDrivesMenuItem)
+
+        // SCSI Devices submenu: ID 0 (the boot disk) and data disks at IDs 1-6.
         // The parent item has no action — its enabled state is driven by
         // menuWillOpen(_:) below, because NSMenu's auto-enable logic always
         // treats submenu-bearing items as enabled and would override a direct
@@ -791,6 +1058,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         scsiEject0.target = self
         scsiEject0.identifier = NSUserInterfaceItemIdentifier("SCSI0-eject")
         scsiDevicesMenu.addItem(scsiEject0)
+
+        scsiDevicesMenu.addItem(NSMenuItem.separator())
+
+        for id in DiskMountState.scsiDataTargetIDs {
+            let targetItem = NSMenuItem(title: scsiTargetTitle(id: id), action: nil, keyEquivalent: "")
+            targetItem.identifier = NSUserInterfaceItemIdentifier("SCSI-target-\(id)")
+            targetItem.tag = id
+            let targetMenu = NSMenu(title: "SCSI ID \(id)")
+            targetItem.submenu = targetMenu
+
+            let openItem = NSMenuItem(title: "Open...", action: #selector(openSCSITarget(_:)), keyEquivalent: "")
+            openItem.target = self
+            openItem.tag = id
+            openItem.identifier = NSUserInterfaceItemIdentifier("SCSI-open-\(id)")
+            targetMenu.addItem(openItem)
+
+            let ejectItem = NSMenuItem(title: "Eject", action: #selector(ejectSCSITarget(_:)), keyEquivalent: "")
+            ejectItem.target = self
+            ejectItem.tag = id
+            ejectItem.identifier = NSUserInterfaceItemIdentifier("SCSI-eject-\(id)")
+            targetMenu.addItem(ejectItem)
+
+            scsiDevicesMenu.addItem(targetItem)
+        }
 
         scsiDevicesMenu.addItem(NSMenuItem.separator())
 
@@ -1948,6 +2239,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                     logger.debug("Updating HDD menu")
                     self.updateHDDMenuTitles(submenu: submenu)
                     self.updateSCSIMenuTitles(hddSubmenu: submenu)
+                    self.updateSCSITargetItems(in: submenu)
                     self.updateSCSIUMenuTitles(hddSubmenu: submenu)
                 } else if menuItem.title == "Display" {
                     logger.debug("Updating Display menu - skipping mouse checkmark update to prevent infinite loop")
@@ -2186,8 +2478,49 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         }
     }
     
+    private func sasiDriveTitle(slot: Int) -> String {
+        let label = "HD\(slot) (ID \(slot / 2) Unit \(slot % 2))"
+        guard X68000_IsHDDReady(slot) != 0 else {
+            return "\(label): Empty"
+        }
+        guard let filename = X68000_GetHDDFilename(slot) else {
+            return "\(label): [Mounted]"
+        }
+        return "\(label): \(URL(fileURLWithPath: String(cString: filename)).lastPathComponent)"
+    }
+
+    private func scsiTargetTitle(id: Int) -> String {
+        guard let path = DiskMountState.scsiImagePath(id: id) else {
+            return "SCSI ID \(id): Empty"
+        }
+        return "SCSI ID \(id): \(URL(fileURLWithPath: path).lastPathComponent)"
+    }
+
+    /// Titles the SCSI ID 1-6 entries and enables them only on the SCSI image
+    /// bus (NSMenu always enables submenu parents, so menuWillOpen sets it).
+    private func updateSCSITargetItems(in hddMenu: NSMenu) {
+        guard let scsiMenu = hddMenu.items.first(where: { $0.identifier?.rawValue == "SCSI-devices" })?.submenu else {
+            return
+        }
+        let enabled = coreGetStorageBusMode() == .scsi
+        for item in scsiMenu.items where item.identifier?.rawValue.hasPrefix("SCSI-target-") == true {
+            item.title = scsiTargetTitle(id: item.tag)
+            item.isEnabled = enabled
+        }
+    }
+
+    private func updateSASIDriveTitles(in menu: NSMenu) {
+        guard let drivesMenu = menu.items.first(where: { $0.identifier?.rawValue == "SASI-drives" })?.submenu else {
+            return
+        }
+        for item in drivesMenu.items {
+            item.title = sasiDriveTitle(slot: item.tag)
+        }
+    }
+
     private func updateHDDMenuTitles(submenu: NSMenu) {
         logger.debug("UpdateHDDMenuTitles - found \(submenu.items.count) items")
+        updateSASIDriveTitles(in: submenu)
         for item in submenu.items {
             let itemId = item.identifier?.rawValue ?? ""
             let itemTitle = item.title
@@ -2407,6 +2740,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     @IBAction func saveHDD(_ sender: Any) {
         gameViewController?.gameScene?.saveHDD()
     }
+
+    @objc func openSASIDrive(_ sender: NSMenuItem) {
+        guard coreGetStorageBusMode() == .sasi else {
+            warningLog("Open HD\(sender.tag) requested while SCSI bus is active", category: .fileSystem)
+            return
+        }
+        gameViewController?.openHDD(slot: sender.tag)
+        updateMenuOnFileOperation()
+        autoSaveDiskStateIfNeeded()
+    }
+
+    @objc func ejectSASIDrive(_ sender: NSMenuItem) {
+        gameViewController?.ejectHDD(slot: sender.tag)
+        updateMenuOnFileOperation()
+        autoSaveDiskStateIfNeeded()
+    }
     
     // MARK: - Storage Bus Mode Actions
     @objc func setStorageBusSASI(_ sender: Any?) {
@@ -2425,19 +2774,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             coreDisconnectSCSIU()
         }
 
-        if currentMode == .scsi && coreGetSCSI0State().ready {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SASI Mode?"
-            alert.informativeText = "SCSI (ID 0) をアンマウントして SASI に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            if coreEjectSCSI0() {
-                clearPersistedSCSI0State()
-                DiskStateManager.shared.recordHDDEject()
+        if currentMode == .scsi {
+            if anySCSIImageMounted() {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SASI Mode?"
+                alert.informativeText = "SCSI イメージを保存・アンマウントして SASI に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
+            }
+            if anySCSIImageMounted() {
+                guard saveAndEjectAllSCSITargets() else { return }
             }
         }
+        GameScene.storageBusTransitionGeneration &+= 1
 
         coreSetStorageBusMode(.sasi)
         UserDefaults.standard.storageBusMode = .sasi
@@ -2447,6 +2798,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         // SCSI state persists and gets restored on next launch.
         DiskStateManager.shared.saveCurrentState()
         updateMenuTitles()
+    }
+
+    private func mountedSASISlots() -> [Int] {
+        (0..<DiskMountState.usableHDDSlots).filter { X68000_IsHDDReady($0) != 0 }
+    }
+
+    private func saveAndEjectSASISlots(_ slots: [Int]) -> Bool {
+        guard !slots.isEmpty else { return true }
+        guard X68000_SaveHDD() != 0 else {
+            errorLog("Failed to save pending SASI HDD writes before bus switch", category: .fileSystem)
+            let alert = NSAlert()
+            alert.messageText = "SASI ハードディスクの保存に失敗しました"
+            alert.informativeText = "未保存の変更を保護するため、バスモードの切り替えを中止しました。"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return false
+        }
+        for slot in slots {
+            if let gvc = gameViewController {
+                guard gvc.ejectHDD(slot: slot, allowDiscardPrompt: false) else {
+                    return false
+                }
+            } else {
+                X68000_EjectHDD(slot)
+                DiskStateManager.shared.recordHDDEject(slot: slot)
+            }
+        }
+        if gameViewController == nil {
+            DiskStateManager.shared.saveCurrentState()
+            updateMenuOnFileOperation()
+        }
+        return true
     }
 
     @objc func setStorageBusSCSI(_ sender: Any?) {
@@ -2464,15 +2848,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             coreDisconnectSCSIU()
         }
 
-        if currentMode == .sasi && getCachedHDDReady() {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SCSI Mode?"
-            alert.informativeText = "SASI のハードディスクをアンマウントして SCSI に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            gameViewController?.ejectHDD(self)
+        if currentMode == .sasi {
+            if !mountedSASISlots().isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SCSI Mode?"
+                alert.informativeText = "SASI のハードディスクを保存・アンマウントして SCSI に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
+            }
+            // Advance generation before re-snapshotting so no in-flight SASI open
+            // can commit after the confirmation modal and survive the bus switch.
+            GameScene.storageBusTransitionGeneration &+= 1
+            let slotsToEject = mountedSASISlots()
+            if !slotsToEject.isEmpty {
+                guard saveAndEjectSASISlots(slotsToEject) else { return }
+            }
+        } else {
+            GameScene.storageBusTransitionGeneration &+= 1
         }
 
         coreSetStorageBusMode(.scsi)
@@ -2484,28 +2878,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
 
     @objc func setStorageBusSCSIU(_ sender: Any?) {
         guard coreGetStorageBusMode() != .scsiU else { return }
+        let currentMode = coreGetStorageBusMode()
 
-        if coreGetSCSI0State().ready {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SCSI-U Mode?"
-            alert.informativeText = "SCSI イメージをアンマウントして SCSI-U に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            if coreEjectSCSI0() {
-                clearPersistedSCSI0State()
-                DiskStateManager.shared.recordHDDEject()
+        if currentMode == .scsi {
+            if anySCSIImageMounted() {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SCSI-U Mode?"
+                alert.informativeText = "SCSI イメージを保存・アンマウントして SCSI-U に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
             }
-        } else if getCachedHDDReady() {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SCSI-U Mode?"
-            alert.informativeText = "SASI のハードディスクをアンマウントして SCSI-U に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            gameViewController?.ejectHDD(self)
+            if anySCSIImageMounted() {
+                guard saveAndEjectAllSCSITargets() else { return }
+            }
+            GameScene.storageBusTransitionGeneration &+= 1
+        } else if currentMode == .sasi {
+            if !mountedSASISlots().isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SCSI-U Mode?"
+                alert.informativeText = "SASI のハードディスクを保存・アンマウントして SCSI-U に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
+            }
+            GameScene.storageBusTransitionGeneration &+= 1
+            let slotsToEject = mountedSASISlots()
+            if !slotsToEject.isEmpty {
+                guard saveAndEjectSASISlots(slotsToEject) else { return }
+            }
+        } else {
+            GameScene.storageBusTransitionGeneration &+= 1
         }
 
         coreSetStorageBusMode(.scsiU)
@@ -2629,6 +3034,52 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         presentSCSIOpenPanel()
     }
 
+    @objc func openSCSITarget(_ sender: NSMenuItem) {
+        let id = sender.tag
+        guard coreGetStorageBusMode() == .scsi, !isPresentingSCSIOpenPanel,
+              let gameVC = gameViewController else { return }
+        isPresentingSCSIOpenPanel = true
+        // As for ID 0: a panel that never completes must not lock the menu out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30.0) { [weak self] in
+            self?.isPresentingSCSIOpenPanel = false
+        }
+        gameVC.presentSCSIOpenPanel(initialDirectoryURL: preferredSCSIOpenDirectoryURL(), scsiID: id) { [weak self] url in
+            guard let self = self else { return }
+            self.isPresentingSCSIOpenPanel = false
+            if let url = url {
+                self.mountSCSIDataTargetAsync(url: url, id: id)
+            }
+        }
+    }
+
+    @objc func ejectSCSITarget(_ sender: NSMenuItem) {
+        let id = sender.tag
+        guard coreGetStorageBusMode() == .scsi,
+              DiskMountState.scsiDataTargetIDs.contains(id),
+              X68000_SCSI_IsMounted(0, Int32(id)) != 0 else { return }
+        let slot = DiskMountState.hddSlot(scsiID: id)
+        if X68000_SaveHDDSlot(slot) == 0 {
+            errorLog("Failed to save SCSI(ID\(id)) before ejecting", category: .fileSystem)
+            let alert = NSAlert()
+            alert.messageText = "SCSI ID \(id) の変更を保存できませんでした"
+            alert.informativeText = "イメージファイルへの書き戻しに失敗しました。このままイジェクトすると未保存の変更は失われます。"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "キャンセル")
+            alert.addButton(withTitle: "破棄してイジェクト")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            guard X68000_SCSI_EjectDiscard(0, Int32(id)) != 0 else { return }
+        } else {
+            guard X68000_SCSI_Eject(0, Int32(id)) != 0 else { return }
+        }
+        advanceSCSITargetOpenToken(for: id)
+        DiskStateManager.shared.recordHDDEject(slot: slot)
+        DiskStateManager.shared.saveCurrentState()
+        infoLog("SCSI(ID\(id)) image ejected", category: .fileSystem)
+        NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
+        updateMenuOnFileOperation()
+        autoSaveDiskStateIfNeeded()
+    }
+
     @objc func createEmptySCSIHDD(_ sender: Any?) {
         guard coreGetStorageBusMode() == .scsi else { return }
         guard let gameVC = gameViewController else { return }
@@ -2661,8 +3112,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     @objc func ejectSCSI0(_ sender: Any?) {
         guard coreGetStorageBusMode() == .scsi else { return }
         if coreGetSCSI0State().ready {
-            if coreEjectSCSI0() {
+            let ejected: Bool
+            if X68000_SaveHDDSlot(0) == 0 {
+                errorLog("Failed to save SCSI(ID0) before ejecting", category: .fileSystem)
+                let alert = NSAlert()
+                alert.messageText = "SCSI ID 0 の変更を保存できませんでした"
+                alert.informativeText = "イメージファイルへの書き戻しに失敗しました。このままイジェクトすると未保存の変更は失われます。"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "キャンセル")
+                alert.addButton(withTitle: "破棄してイジェクト")
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                ejected = X68000_SCSI_EjectDiscard(0, 0) != 0
+            } else {
+                ejected = coreEjectSCSI0()
+            }
+            if ejected {
+                advanceSCSITargetOpenToken(for: 0)
                 clearPersistedSCSI0State()
+                DiskStateManager.shared.recordHDDEject(slot: 0)
                 infoLog("SCSI(ID0) image ejected", category: .fileSystem)
                 NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
                 updateMenuOnFileOperation()
@@ -2766,9 +3233,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 infoText += "• \(driveName): \(fddState.fileName) (\(fddState.isReadOnly ? "Read-Only" : "Read-Write"))\n"
             }
             
-            if let hddState = lastState.hddState {
-                infoText += "\nHard Drive:\n"
-                infoText += "• HDD: \(hddState.fileName) (\(hddState.isReadOnly ? "Read-Only" : "Read-Write"))\n"
+            if !lastState.hddStates.isEmpty {
+                infoText += "\nHard Drives:\n"
+                for hddState in lastState.hddStates.sorted(by: { $0.slot < $1.slot }) {
+                    let name = DiskMountState.scsiDataTargetID(hddSlot: hddState.slot).map { "SCSI ID \($0)" } ?? "HD\(hddState.slot)"
+                    infoText += "• \(name): \(hddState.fileName) (\(hddState.isReadOnly ? "Read-Only" : "Read-Write"))\n"
+                }
             } else {
                 infoText += "\nHard Drive: Not mounted\n"
             }
@@ -3047,7 +3517,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDReady[0] = X68000_IsFDDReady(0) != 0
             cachedFDDReady[1] = X68000_IsFDDReady(1) != 0
-            cachedHDDReady = X68000_IsHDDReady() != 0
+            cachedHDDReady = X68000_IsHDDReady(0) != 0
             lastDriveStatusCheck = now
         }
         return cachedFDDReady[drive] ?? false
@@ -3058,7 +3528,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDFilename[0] = X68000_GetFDDFilename(0) != nil ? String(cString: X68000_GetFDDFilename(0)!) : nil
             cachedFDDFilename[1] = X68000_GetFDDFilename(1) != nil ? String(cString: X68000_GetFDDFilename(1)!) : nil
-            cachedHDDFilename = X68000_GetHDDFilename() != nil ? String(cString: X68000_GetHDDFilename()!) : nil
+            cachedHDDFilename = X68000_GetHDDFilename(0) != nil ? String(cString: X68000_GetHDDFilename(0)!) : nil
             lastDriveStatusCheck = now
         }
         return cachedFDDFilename[drive] ?? nil
@@ -3069,7 +3539,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDReady[0] = X68000_IsFDDReady(0) != 0
             cachedFDDReady[1] = X68000_IsFDDReady(1) != 0
-            cachedHDDReady = X68000_IsHDDReady() != 0
+            cachedHDDReady = X68000_IsHDDReady(0) != 0
             lastDriveStatusCheck = now
         }
         return cachedHDDReady
@@ -3080,7 +3550,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDFilename[0] = X68000_GetFDDFilename(0) != nil ? String(cString: X68000_GetFDDFilename(0)!) : nil
             cachedFDDFilename[1] = X68000_GetFDDFilename(1) != nil ? String(cString: X68000_GetFDDFilename(1)!) : nil
-            cachedHDDFilename = X68000_GetHDDFilename() != nil ? String(cString: X68000_GetHDDFilename()!) : nil
+            cachedHDDFilename = X68000_GetHDDFilename(0) != nil ? String(cString: X68000_GetHDDFilename(0)!) : nil
             lastDriveStatusCheck = now
         }
         return cachedHDDFilename
@@ -3448,6 +3918,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             let isAutoMountEnabled = !UserDefaults.standard.bool(forKey: "DisableAutoMount")
             menuItem.state = isAutoMountEnabled ? .on : .off
             return true
+        } else if let identifier = menuItem.identifier?.rawValue, identifier.hasPrefix("SASI-open-") {
+            return coreGetStorageBusMode() == .sasi
+        } else if let identifier = menuItem.identifier?.rawValue, identifier.hasPrefix("SASI-eject-") {
+            return coreGetStorageBusMode() == .sasi && X68000_IsHDDReady(menuItem.tag) != 0
+        } else if let identifier = menuItem.identifier?.rawValue, identifier.hasPrefix("SCSI-open-") {
+            return coreGetStorageBusMode() == .scsi
+        } else if let identifier = menuItem.identifier?.rawValue, identifier.hasPrefix("SCSI-eject-") {
+            return coreGetStorageBusMode() == .scsi && X68000_SCSI_IsMounted(0, Int32(menuItem.tag)) != 0
         } else if let identifier = menuItem.identifier?.rawValue {
             // Handle AutoMountMode menu items
             let currentMode = DiskStateManager.shared.autoMountMode
@@ -3469,8 +3947,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 menuItem.state = (busMode == .scsiU) ? .on : .off
             case "HDD-open", "HDD-create":
                 return busMode == .sasi
-            case "HDD-eject", "HDD-save":
+            case "HDD-eject":
                 return busMode == .sasi && getCachedHDDReady()
+            case "HDD-save":
+                return busMode != .scsiU && DiskMountState.anyHDDMounted
             case "SCSI0-open":
                 return busMode == .scsi
             case "SCSI0-eject":
@@ -3565,6 +4045,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     /// case — the isEnabled flag set here is the last word before drawing.
     func menuWillOpen(_ menu: NSMenu) {
         guard menu.title == "HDD" else { return }
+        updateSASIDriveTitles(in: menu)
+        if let drivesMenu = menu.items.first(where: { $0.identifier?.rawValue == "SASI-drives" })?.submenu {
+            for item in drivesMenu.items {
+                item.isEnabled = coreGetStorageBusMode() == .sasi
+            }
+        }
+        updateSCSITargetItems(in: menu)
         guard let scsiDevicesItem = menu.items.first(where: {
             $0.identifier?.rawValue == "SCSI-devices"
         }) else { return }

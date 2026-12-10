@@ -241,7 +241,7 @@ class GameScene: SKScene {
             // path below would mount a .hds into an FDD drive.
             let extname = url.pathExtension.lowercased()
             if extname == "hds" || extname == "hdf" {
-                self.loadHDD(url: url) { result in
+                self.loadHDD(url: url, slot: 0) { result in
                     self.clearLoadingFile(url)
                     if case .failure(let error) = result {
                         self.showAlert(title: "ディスクを読み込めませんでした", message: error.localizedDescription)
@@ -297,32 +297,43 @@ class GameScene: SKScene {
     }
     
     // MARK: - HDD Management
-    private func streamDiskImageToBuffer(url: URL,
-                                         bufferDrive: Int,
-                                         maximumSize: Int64 = X68Security.maxDiskImageSize) throws -> Int64 {
-        let fileSize = try X68Security.validatedDiskImageSize(url, maximumSize: maximumSize)
-        guard let buffer = X68000_GetDiskImageBufferPointer(bufferDrive, Int(fileSize)) else {
-            throw X68MacError.invalidConfiguration("Failed to get disk buffer pointer for \(url.lastPathComponent)")
-        }
-        try X68Security.streamFileContents(url, to: buffer, expectedSize: fileSize)
-        return fileSize
+    // Bumped on the main thread on every storage bus switch so in-flight
+    // async HDD opens cannot publish stale media after leaving their bus.
+    static var storageBusTransitionGeneration: UInt64 = 0
+
+    private struct StagedHDDImage {
+        let buffer: UnsafeMutablePointer<UInt8>
+        let size: Int64
+        let identity: (dev: UInt64, ino: UInt64)?
     }
 
-    // Every HDD image is read into the one drive-4 buffer, which the next read
-    // frees and reallocates. One load at a time, from the read until its mount
-    // has finished on the main queue.
+    private func stageHDDImage(url: URL,
+                               maximumSize: Int64 = X68Security.maxDiskImageSize) throws -> StagedHDDImage {
+        let fileSize = try X68Security.validatedDiskImageSize(url, maximumSize: maximumSize)
+        guard let buffer = X68000_AllocHDDStagingBuffer(Int(fileSize)) else {
+            throw X68MacError.invalidConfiguration("Failed to allocate staging buffer for \(url.lastPathComponent)")
+        }
+        do {
+            let identity = try X68Security.streamFileContents(url, to: buffer, expectedSize: fileSize)
+            return StagedHDDImage(buffer: buffer, size: fileSize, identity: identity)
+        } catch {
+            X68000_FreeHDDStagingBuffer(buffer)
+            throw error
+        }
+    }
+
+    // Serializes asynchronous HDD reads before committing on the main queue.
     private static let hddLoadQueue = DispatchQueue(label: "MPX68K.hddLoad", qos: .userInitiated)
 
-    func loadHDD(url: URL, completion: ((Result<Void, Error>) -> Void)? = nil) {
-        // debugLog("GameScene.loadHDD() called with: \(url.lastPathComponent)", category: .fileSystem)
-        // debugLog("File extension: \(url.pathExtension)", category: .fileSystem)
-        // debugLog("Full path: \(url.path)", category: .fileSystem)
-        
-        // Keep sandbox access until the asynchronous read and mount finish.
+    func loadHDD(url: URL, slot: Int, completion: ((Result<Void, Error>) -> Void)? = nil) {
+        // Keep sandbox access until the asynchronous read finishes; on success,
+        // transfer ownership to DiskStateManager so later path-based write-backs
+        // retain access until eject or replacement.
         let accessible = url.startAccessingSecurityScopedResource()
+        var scopeTransferred = false
         let finish: (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async {
-                if accessible { url.stopAccessingSecurityScopedResource() }
+                if accessible && !scopeTransferred { url.stopAccessingSecurityScopedResource() }
                 if let completion = completion {
                     completion(result)
                 } else if case .failure(let error) = result {
@@ -331,13 +342,29 @@ class GameScene: SKScene {
             }
         }
 
+        let startBusGeneration: UInt64 = Thread.isMainThread
+            ? GameScene.storageBusTransitionGeneration
+            : DispatchQueue.main.sync { GameScene.storageBusTransitionGeneration }
+
         // Direct HDD loading to avoid complex FileSystem routing that may fail in TestFlight
         let extname = url.pathExtension.lowercased()
         let bookmarkData = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
         
         // Check if this is a valid HDD file
-        let allowedExtensions: Set<String> = ["hdf", "hdm", "hds"]
-        if allowedExtensions.contains(extname) {
+        // Only HD0 can be a SCSI (.hds) image.
+        let allowedExtensions: Set<String> = slot == 0 ? ["hdf", "hdm", "hds"] : ["hdf", "hdm"]
+        if (0..<DiskMountState.usableHDDSlots).contains(slot) && allowedExtensions.contains(extname) {
+            let owningSlot = X68000_HDDFindOwningSlot(slot, url.path)
+            if owningSlot >= 0 {
+                warningLog("Refusing duplicate HDD mount: \(url.path) is already mounted in HD\(owningSlot)", category: .fileSystem)
+                finish(.failure(NSError(
+                    domain: "MPX68K",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "このディスクイメージは既に HD\(owningSlot) にマウントされています。"]
+                )))
+                return
+            }
+
             infoLog("Loading HDD file directly: \(extname.uppercased())", category: .fileSystem)
             
             if extname == "hds" {
@@ -347,11 +374,62 @@ class GameScene: SKScene {
                         return
                     }
                     do {
-                        let fileSize = try self.streamDiskImageToBuffer(url: url, bufferDrive: 4)
-                        infoLog("Successfully streamed SCSI HDD data: \(fileSize) bytes", category: .fileSystem)
+                        let staged = try self.stageHDDImage(url: url)
+                        infoLog("Successfully staged SCSI HDD data: \(staged.size) bytes", category: .fileSystem)
 
                         DispatchQueue.main.sync {
+                            guard GameScene.storageBusTransitionGeneration == startBusGeneration else {
+                                X68000_FreeHDDStagingBuffer(staged.buffer)
+                                finish(.failure(NSError(
+                                    domain: "MPX68K",
+                                    code: 3,
+                                    userInfo: [NSLocalizedDescriptionKey: "バスモードが切り替わったためマウントを中止しました。"]
+                                )))
+                                return
+                            }
+
+                            let switchingFromSASI = (X68000_GetStorageBusMode() == 0)
+                            if switchingFromSASI {
+                                let mountedSASI = (0..<DiskMountState.usableHDDSlots).filter { X68000_IsHDDReady($0) != 0 }
+                                if !mountedSASI.isEmpty {
+                                    guard X68000_SaveHDD() != 0 else {
+                                        X68000_FreeHDDStagingBuffer(staged.buffer)
+                                        errorLog("Failed to save pending SASI HDD writes before implicit SCSI switch", category: .fileSystem)
+                                        finish(.failure(NSError(
+                                            domain: "MPX68K",
+                                            code: 4,
+                                            userInfo: [NSLocalizedDescriptionKey: "SASI ハードディスクの保存に失敗したため、SCSI への切り替えを中止しました。"]
+                                        )))
+                                        return
+                                    }
+                                    for sasiSlot in mountedSASI where sasiSlot != 0 {
+                                        X68000_EjectHDD(sasiSlot)
+                                        DiskStateManager.shared.recordHDDEject(slot: sasiSlot)
+                                    }
+                                }
+                            }
+
+                            let committed = X68000_CommitHDDImage(
+                                slot,
+                                staged.buffer,
+                                Int(staged.size),
+                                url.path,
+                                staged.identity != nil ? 1 : 0,
+                                staged.identity?.dev ?? 0,
+                                staged.identity?.ino ?? 0
+                            ) != 0
+                            guard committed else {
+                                X68000_FreeHDDStagingBuffer(staged.buffer)
+                                finish(.failure(NSError(
+                                    domain: "MPX68K",
+                                    code: 2,
+                                    userInfo: [NSLocalizedDescriptionKey: "このディスクイメージは別のスロットにマウントされているか、現在の変更を保存できませんでした。"]
+                                )))
+                                return
+                            }
+
                             if X68000_GetStorageBusMode() != 1 {
+                                GameScene.storageBusTransitionGeneration &+= 1
                                 X68000_SetStorageBusMode(1)
                                 #if os(macOS)
                                 UserDefaults.standard.set(1, forKey: "StorageBusMode")
@@ -366,7 +444,11 @@ class GameScene: SKScene {
                                 defaults.set(url.path, forKey: "SCSI0Filename")
                                 defaults.set(1, forKey: "StorageBusMode")
                                 #endif
-                                DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                                DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
+                                if accessible {
+                                    DiskStateManager.shared.holdMountedHDDAccess(url, slot: slot)
+                                    scopeTransferred = true
+                                }
                                 self.fileSystem?.saveCurrentDiskState()
                                 infoLog("SCSI(ID0) image mounted: \(url.lastPathComponent)", category: .fileSystem)
                                 NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
@@ -380,12 +462,24 @@ class GameScene: SKScene {
                             }
 
                             warningLog("SCSI(ID0) mount failed; falling back to SASI load", category: .fileSystem)
+                            GameScene.storageBusTransitionGeneration &+= 1
                             X68000_SetStorageBusMode(0)
                             #if os(macOS)
                             UserDefaults.standard.set(0, forKey: "StorageBusMode")
                             #endif
-                            X68000_LoadHDD(url.path)
-                            DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                            guard X68000_LoadHDD(slot, url.path) != 0 else {
+                                finish(.failure(NSError(
+                                    domain: "MPX68K",
+                                    code: 2,
+                                    userInfo: [NSLocalizedDescriptionKey: "ディスクイメージのマウントが拒否されました。"]
+                                )))
+                                return
+                            }
+                            DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
+                            if accessible {
+                                DiskStateManager.shared.holdMountedHDDAccess(url, slot: slot)
+                                scopeTransferred = true
+                            }
                             self.fileSystem?.saveCurrentDiskState()
                             self.fileSystem?.saveSRAM()
                             infoLog("SASI fallback loaded: \(url.lastPathComponent)", category: .fileSystem)
@@ -411,22 +505,82 @@ class GameScene: SKScene {
                     return
                 }
                 do {
-                    let fileSize = try self.streamDiskImageToBuffer(url: url, bufferDrive: 4)
-                    infoLog("Successfully streamed HDD data: \(fileSize) bytes", category: .fileSystem)
+                    let staged = try self.stageHDDImage(url: url)
+                    infoLog("Successfully staged HDD data: \(staged.size) bytes", category: .fileSystem)
 
                     DispatchQueue.main.sync {
-                        // SASI image: ensure bus mode is SASI
-                        if X68000_GetStorageBusMode() != 0 {
+                        // Recheck bus generation (and SASI mode for HD1-HD14) before publishing
+                        // so a bus switch during async I/O cancels any in-flight SASI open.
+                        guard GameScene.storageBusTransitionGeneration == startBusGeneration,
+                              slot == 0 || X68000_GetStorageBusMode() == 0 else {
+                            X68000_FreeHDDStagingBuffer(staged.buffer)
+                            warningLog("Cancelling stale HD\(slot) mount after storage bus switch", category: .fileSystem)
+                            finish(.failure(NSError(
+                                domain: "MPX68K",
+                                code: 3,
+                                userInfo: [NSLocalizedDescriptionKey: "バスモードが切り替わったため HD\(slot) のマウントを中止しました。"]
+                            )))
+                            return
+                        }
+
+                        // SASI image on HD0: when switching from SCSI/SCSI-U, save pending
+                        // writes first, commit HD0 while slot 0's live binding is still
+                        // intact (preserving authoritative live bytes on a same-image
+                        // reopen), and then switch the bus to SASI.
+                        let switchingFromNonSASI = (slot == 0 && X68000_GetStorageBusMode() != 0)
+                        let mountedDataTargets = switchingFromNonSASI
+                            ? DiskMountState.scsiDataTargetIDs.filter { X68000_SCSI_IsMounted(0, Int32($0)) != 0 }
+                            : []
+                        if switchingFromNonSASI {
+                            guard X68000_SaveHDD() != 0 else {
+                                X68000_FreeHDDStagingBuffer(staged.buffer)
+                                finish(.failure(NSError(
+                                    domain: "MPX68K",
+                                    code: 4,
+                                    userInfo: [NSLocalizedDescriptionKey: "現在の HDD の変更を保存できなかったため切り替えを中止しました。"]
+                                )))
+                                return
+                            }
+                        }
+
+                        let committed = X68000_CommitHDDImage(
+                            slot,
+                            staged.buffer,
+                            Int(staged.size),
+                            url.path,
+                            staged.identity != nil ? 1 : 0,
+                            staged.identity?.dev ?? 0,
+                            staged.identity?.ino ?? 0
+                        ) != 0
+                        guard committed else {
+                            X68000_FreeHDDStagingBuffer(staged.buffer)
+                            finish(.failure(NSError(
+                                domain: "MPX68K",
+                                code: 2,
+                                userInfo: [NSLocalizedDescriptionKey: "このディスクイメージは別のスロットにマウントされているか、現在の変更を保存できませんでした。"]
+                            )))
+                            return
+                        }
+
+                        if switchingFromNonSASI {
+                            GameScene.storageBusTransitionGeneration &+= 1
                             X68000_SetStorageBusMode(0)
+                            for id in mountedDataTargets where X68000_SCSI_IsMounted(0, Int32(id)) == 0 {
+                                DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
+                            }
                             #if os(macOS)
                             UserDefaults.standard.set(0, forKey: "StorageBusMode")
                             UserDefaults.standard.set(false, forKey: "SCSI0Ready")
+                            UserDefaults.standard.removeObject(forKey: "SCSI0Filename")
                             #endif
                             infoLog("Switched to SASI bus mode for .hdf image", category: .fileSystem)
                         }
 
-                        X68000_LoadHDD(url.path)
-                        DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                        DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
+                        if accessible {
+                            DiskStateManager.shared.holdMountedHDDAccess(url, slot: slot)
+                            scopeTransferred = true
+                        }
                         self.fileSystem?.saveCurrentDiskState()
                         infoLog("HDD loaded successfully: \(url.lastPathComponent)", category: .fileSystem)
                         
@@ -448,34 +602,56 @@ class GameScene: SKScene {
             }
         } else {
             errorLog("Invalid HDD file extension: \(extname)", category: .fileSystem)
-            errorLog("Expected: hdf, hdm, hds", category: .fileSystem)
+            errorLog("Expected: \(allowedExtensions.sorted().joined(separator: ", ")) for HD\(slot)", category: .fileSystem)
             finish(.failure(X68MacError.unsupportedFileFormat(extname)))
         }
     }
     
-    func ejectHDD() {
-        // debugLog("GameScene.ejectHDD() called", category: .fileSystem)
-
-        // Save HDD changes before ejecting
-        if X68000_IsHDDReady() != 0 {
-            infoLog("Saving HDD changes before ejecting...", category: .fileSystem)
-            X68000_SaveHDD()
+    @discardableResult
+    func ejectHDD(slot: Int, allowDiscardPrompt: Bool = true) -> Bool {
+        // Save HDD changes before ejecting; keep the slot mounted and bound if saving fails.
+        if X68000_IsHDDReady(slot) != 0 {
+            infoLog("Saving HD\(slot) changes before ejecting...", category: .fileSystem)
+            if X68000_SaveHDDSlot(slot) == 0 {
+                errorLog("Failed to save HD\(slot) before ejecting", category: .fileSystem)
+                #if os(macOS)
+                if allowDiscardPrompt {
+                    let alert = NSAlert()
+                    alert.messageText = "HD\(slot) の変更を保存できませんでした"
+                    alert.informativeText = "イメージファイルへの書き戻しに失敗しました。このままイジェクトすると未保存の変更は失われます。"
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "キャンセル")
+                    alert.addButton(withTitle: "破棄してイジェクト")
+                    if alert.runModal() != .alertSecondButtonReturn {
+                        return false
+                    }
+                } else {
+                    showAlert(title: "HD\(slot) の変更を保存できませんでした",
+                              message: "未保存の変更を保護するため、イジェクトを中止しました。")
+                    return false
+                }
+                #else
+                return false
+                #endif
+            }
         }
 
-        X68000_EjectHDD()
+        X68000_EjectHDD(slot)
 
-        // Clear the SCSI state as well so a subsequent SASI mount doesn't
-        // carry over a stale SCSI image. DO NOT force the bus mode back to
-        // SASI here — the caller (e.g. bus-switch action) may have just set
-        // the mode intentionally, and clobbering it causes an unwanted SRAM
-        // round-trip and prevents the SCSI mount that immediately follows.
-        let _ = X68000_SCSI_Eject(0, 0)
-        #if os(macOS)
-        UserDefaults.standard.set(false, forKey: "SCSI0Ready")
-        UserDefaults.standard.removeObject(forKey: "SCSI0Filename")
-        #endif
+        if slot == 0 {
+            // Clear the SCSI state as well so a subsequent SASI mount doesn't
+            // carry over a stale SCSI image. DO NOT force the bus mode back to
+            // SASI here — the caller (e.g. bus-switch action) may have just set
+            // the mode intentionally, and clobbering it causes an unwanted SRAM
+            // round-trip and prevents the SCSI mount that immediately follows.
+            let _ = X68000_SCSI_Eject(0, 0)
+            #if os(macOS)
+            UserDefaults.standard.set(false, forKey: "SCSI0Ready")
+            UserDefaults.standard.removeObject(forKey: "SCSI0Filename")
+            #endif
+        }
 
-        DiskStateManager.shared.recordHDDEject()
+        DiskStateManager.shared.recordHDDEject(slot: slot)
         // Save state IMMEDIATELY (not delayed).
         DiskStateManager.shared.saveCurrentState()
         
@@ -485,12 +661,16 @@ class GameScene: SKScene {
             appDelegate.updateMenuOnFileOperation()
         }
         #endif
+        return true
     }
     
     func saveHDD() {
         infoLog("GameScene.saveHDD() called", category: .fileSystem)
-        if X68000_IsHDDReady() != 0 {
-            X68000_SaveHDD()
+        if DiskMountState.anyHDDMounted {
+            if X68000_SaveHDD() == 0 {
+                errorLog("Failed to save one or more HDD images", category: .fileSystem)
+                showAlert(title: "HDD の保存に失敗しました", message: "一部のハードディスクイメージを書き戻せませんでした。")
+            }
         } else {
             warningLog("No HDD loaded to save", category: .fileSystem)
         }
@@ -519,6 +699,15 @@ class GameScene: SKScene {
             showAlert(title: "Error", message: "HDD size must be multiple of 256 bytes.")
             return
         }
+
+        // Refuse to overwrite a file that is currently mounted in any HDD slot.
+        let owningSlot = X68000_HDDFindOwningSlot(-1, url.path)
+        if owningSlot >= 0 {
+            warningLog("Refusing to overwrite mounted HDD image at \(url.path) (HD\(owningSlot))", category: .fileSystem)
+            showAlert(title: "Error",
+                      message: "このファイルは既に HD\(owningSlot) にマウントされているため上書きできません。")
+            return
+        }
         
         do {
             // Create empty data filled with zeros
@@ -530,14 +719,19 @@ class GameScene: SKScene {
             infoLog("Empty HDD created successfully: \(url.lastPathComponent)", category: .fileSystem)
             infoLog("Size: \(emptyData.count) bytes", category: .fileSystem)
             
-            // Automatically load the created HDD
+            // Automatically load the created HDD and report the actual mount outcome.
             DispatchQueue.main.async {
                 infoLog("Auto-loading created HDD...", category: .fileSystem)
-                self.loadHDD(url: url)
-                
-                // Show success message
-                self.showAlert(title: "Success", 
-                              message: "Empty HDD '\(url.lastPathComponent)' created and mounted successfully.")
+                self.loadHDD(url: url, slot: 0) { result in
+                    switch result {
+                    case .success:
+                        self.showAlert(title: "Success",
+                                       message: "Empty HDD '\(url.lastPathComponent)' created and mounted successfully.")
+                    case .failure(let error):
+                        self.showAlert(title: "HDD Created (Mount Failed)",
+                                       message: "Empty HDD '\(url.lastPathComponent)' was created, but could not be mounted: \(error.localizedDescription)")
+                    }
+                }
             }
             
         } catch {
@@ -1056,11 +1250,24 @@ class GameScene: SKScene {
         }
 
         do {
-            _ = try streamDiskImageToBuffer(url: URL(fileURLWithPath: path), bufferDrive: 4)
+            let staged = try stageHDDImage(url: URL(fileURLWithPath: path))
+            guard X68000_CommitHDDImage(
+                0,
+                staged.buffer,
+                Int(staged.size),
+                path,
+                staged.identity != nil ? 1 : 0,
+                staged.identity?.dev ?? 0,
+                staged.identity?.ino ?? 0
+            ) != 0 else {
+                X68000_FreeHDDStagingBuffer(staged.buffer)
+                warningLog("SCSI restore from defaults commit refused for \(path)", category: .fileSystem)
+                return false
+            }
             X68000_SetStorageBusMode(1)
             let mounted = X68000_SCSI_Mount(0, 0, path, 0) != 0
             if mounted {
-                DiskStateManager.shared.recordHDDMount(URL(fileURLWithPath: path))
+                DiskStateManager.shared.recordHDDMount(URL(fileURLWithPath: path), slot: 0)
                 self.fileSystem?.saveCurrentDiskState()
                 infoLog("SCSI restore from defaults succeeded: \(URL(fileURLWithPath: path).lastPathComponent)", category: .fileSystem)
             } else {
@@ -1158,7 +1365,7 @@ class GameScene: SKScene {
         if !scsiMounted {
             scsiMounted = restoreScsiFromDefaultsIfNeeded()
         }
-        let sasiMounted = (X68000_GetStorageBusMode() == 0 && X68000_IsHDDReady() != 0)
+        let sasiMounted = (X68000_GetStorageBusMode() == 0 && X68000_IsHDDReady(0) != 0)
         #if os(macOS)
         let scsiUMounted = (X68000_GetStorageBusMode() == 2 && X68000_SCSIU_IsConnected() != 0)
         #else
@@ -1202,7 +1409,7 @@ class GameScene: SKScene {
             // async state-restore has completed (or was skipped). Firing it
             // here on a fixed 0.6s timer raced with async restore and caused
             // the user's manually-picked HDD to be clobbered by a late
-            // restore callback — leaving s_disk_image_buffer_size[4] == 0
+            // restore callback — leaving slot 0's buffer size == 0
             // and breaking boot.
         }
 
@@ -1342,9 +1549,11 @@ class GameScene: SKScene {
     
     deinit {
         // Save HDD before cleanup
-        if X68000_IsHDDReady() != 0 {
+        if DiskMountState.anyHDDMounted {
             infoLog("Final HDD save in deinit...", category: .fileSystem)
-            X68000_SaveHDD()
+            if X68000_SaveHDD() == 0 {
+                errorLog("Final HDD save in deinit failed", category: .fileSystem)
+            }
         }
         
         // Direct file writes - no timer needed

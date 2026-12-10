@@ -81,13 +81,27 @@ class X68Security {
         return fileSize
     }
 
-    /// ファイル内容を指定ポインタへチャンクコピー
+    /// ファイル内容を指定ポインタへチャンクコピーし、読み込み元のファイル実体(dev, ino)を返す
+    @discardableResult
     static func streamFileContents(_ url: URL,
                                    to pointer: UnsafeMutablePointer<UInt8>,
                                    expectedSize: Int64,
-                                   chunkSize: Int = 1024 * 1024) throws {
+                                   chunkSize: Int = 1024 * 1024) throws -> (dev: UInt64, ino: UInt64)? {
         let fileHandle = try FileHandle(forReadingFrom: url)
         defer { try? fileHandle.close() }
+
+        var stBefore = stat()
+        guard fstat(fileHandle.fileDescriptor, &stBefore) == 0 else {
+            throw X68MacError.diskImageCorrupted(
+                "Failed to stat open disk image: \(url.lastPathComponent)"
+            )
+        }
+        guard Int64(stBefore.st_size) == expectedSize else {
+            throw X68MacError.diskImageCorrupted(
+                "File size changed for \(url.lastPathComponent): expected \(expectedSize), got \(stBefore.st_size)"
+            )
+        }
+        let identity: (dev: UInt64, ino: UInt64) = (UInt64(stBefore.st_dev), UInt64(stBefore.st_ino))
 
         var bytesCopied: Int64 = 0
         while bytesCopied < expectedSize {
@@ -110,6 +124,17 @@ class X68Security {
                 "Streamed bytes mismatch for \(url.lastPathComponent): expected \(expectedSize), got \(bytesCopied)"
             )
         }
+
+        var stAfter = stat()
+        guard fstat(fileHandle.fileDescriptor, &stAfter) == 0,
+              Int64(stAfter.st_size) == expectedSize,
+              stAfter.st_dev == stBefore.st_dev,
+              stAfter.st_ino == stBefore.st_ino else {
+            throw X68MacError.diskImageCorrupted(
+                "File changed during read for \(url.lastPathComponent)"
+            )
+        }
+        return identity
     }
     
     /// ROMファイルの検証

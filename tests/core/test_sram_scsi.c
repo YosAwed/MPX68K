@@ -39,8 +39,16 @@ int main(void)
     assert(SRAM[0x70 ^ 1] == 0x05);
     printf("PASS: user SCSI ID kept, external bit forced\n");
 
+    /* _BOOTINF after a ROM boot reports the ROM boot address: the synthetic
+     * SCSI ROM's while the board is shown, the stored one otherwise. */
+    SRAM[0x0c ^ 1] = 0x00; SRAM[0x0d ^ 1] = 0xfc; SRAM[0x0e ^ 1] = 0x00; SRAM[0x0f ^ 1] = 0x00;
+    assert(rd(0x0c) == 0x00 && rd(0x0d) == 0xea && rd(0x0e) == 0x00 && rd(0x0f) == 0x20);
+    assert(SRAM[0x0d ^ 1] == 0xfc);
+    printf("PASS: overlay reports the SCSI ROM boot address without touching SRAM[]\n");
+
     SRAM_SetSCSIBoardOverlay(0);
     assert(rd(0x70) == 0x05);
+    assert(rd(0x0d) == 0xfc);
     printf("PASS: overlay off restores real view\n");
 
     /* A SCSI boot makes the IPL ROM see HDD boot ($ED0018 = $80) without
