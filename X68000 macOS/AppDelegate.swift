@@ -2518,6 +2518,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         updateMenuTitles()
     }
 
+    private func mountedSASISlots() -> [Int] {
+        (0..<DiskMountState.usableHDDSlots).filter { X68000_IsHDDReady($0) != 0 }
+    }
+
+    private func saveAndEjectSASISlots(_ slots: [Int]) -> Bool {
+        guard !slots.isEmpty else { return true }
+        guard X68000_SaveHDD() != 0 else {
+            errorLog("Failed to save pending SASI HDD writes before bus switch", category: .fileSystem)
+            let alert = NSAlert()
+            alert.messageText = "SASI ハードディスクの保存に失敗しました"
+            alert.informativeText = "未保存の変更を保護するため、バスモードの切り替えを中止しました。"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return false
+        }
+        for slot in slots {
+            if let gvc = gameViewController {
+                guard gvc.ejectHDD(slot: slot, allowDiscardPrompt: false) else {
+                    return false
+                }
+            } else {
+                X68000_EjectHDD(slot)
+                DiskStateManager.shared.recordHDDEject(slot: slot)
+            }
+        }
+        if gameViewController == nil {
+            DiskStateManager.shared.saveCurrentState()
+            updateMenuOnFileOperation()
+        }
+        return true
+    }
+
     @objc func setStorageBusSCSI(_ sender: Any?) {
         guard coreGetStorageBusMode() != .scsi else { return }
         let currentMode = coreGetStorageBusMode()
@@ -2533,15 +2566,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             coreDisconnectSCSIU()
         }
 
-        if currentMode == .sasi && getCachedHDDReady() {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SCSI Mode?"
-            alert.informativeText = "SASI のハードディスクをアンマウントして SCSI に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            gameViewController?.ejectHDD(slot: 0)
+        if currentMode == .sasi {
+            let sasiSlots = mountedSASISlots()
+            if !sasiSlots.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SCSI Mode?"
+                alert.informativeText = "SASI のハードディスクを保存・アンマウントして SCSI に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
+                guard saveAndEjectSASISlots(sasiSlots) else { return }
+            }
         }
 
         coreSetStorageBusMode(.scsi)
@@ -2566,15 +2602,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 clearPersistedSCSI0State()
                 DiskStateManager.shared.recordHDDEject(slot: 0)
             }
-        } else if getCachedHDDReady() {
-            let alert = NSAlert()
-            alert.messageText = "Switch to SCSI-U Mode?"
-            alert.informativeText = "SASI のハードディスクをアンマウントして SCSI-U に切り替えます。よろしいですか？"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Switch")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn { return }
-            gameViewController?.ejectHDD(slot: 0)
+        } else {
+            let sasiSlots = mountedSASISlots()
+            if !sasiSlots.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Switch to SCSI-U Mode?"
+                alert.informativeText = "SASI のハードディスクを保存・アンマウントして SCSI-U に切り替えます。よろしいですか？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Switch")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() != .alertFirstButtonReturn { return }
+                guard saveAndEjectSASISlots(sasiSlots) else { return }
+            }
         }
 
         coreSetStorageBusMode(.scsiU)

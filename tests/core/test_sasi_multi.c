@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "common.h"
@@ -225,6 +226,71 @@ int main(void)
 	CHECK(SASI_HDDSave(1) == SASI_HDD_SAVE_UNBOUND, "an unbound slot is not saved");
 	write_sector(0, 0, 3, 0x88);
 	CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_OK, "slot 0 is still bound and saves");
+
+	/* Ejecting a unit whose sibling is mounted must reject READ/WRITE on the ejected unit. */
+	unmount_all();
+	mount(0, 0xE0, IMG_SIZE);
+	mount(1, 0xE1, IMG_SIZE);
+	/* Simulate X68000_EjectHDD(1): clears path & binding while keeping buffer allocated. */
+	Config.HDImage[1][0] = '\0';
+	SASI_HDDUnbind(1);
+	CHECK(read_sector_is(0, 0, 0, 0xE0), "sibling HD0 still reads after HD1 is ejected");
+	CHECK(command(0, 1, 0x08, 0, 1) == 4 && SASI_Read(DATA_PORT) == 0x02,
+	      "READ(6) on ejected HD1 fails with check condition");
+	CHECK(command(0, 1, 0x0a, 0, 1) == 4 && SASI_Read(DATA_PORT) == 0x02,
+	      "WRITE(6) on ejected HD1 fails with check condition");
+	CHECK(!SASI_IsDirty(1), "rejected WRITE(6) on ejected HD1 does not dirty slot 1");
+
+	/* Duplicate writable mounts of the same file (including symlinks) are refused. */
+	unmount_all();
+	mount(0, 0xB0, IMG_SIZE);
+	{
+		char alias[80];
+		snprintf(alias, sizeof(alias), "%s.link", g_paths[0]);
+		unlink(alias);
+		CHECK(symlink(g_paths[0], alias) == 0, "create symlink alias to slot 0 image");
+		CHECK(SASI_HDDOwningSlot(1, g_paths[0]) == 0, "same path reports owning slot 0");
+		CHECK(SASI_HDDOwningSlot(1, alias) == 0, "symlink alias reports owning slot 0");
+		CHECK(SASI_HDDOwningSlot(0, alias) == -1, "re-checking owning slot itself is allowed");
+		SASI_HDDReplaceBuffer(1, IMG_SIZE);
+		CHECK(SASI_HDDBind(1, g_paths[0]) == 0, "binding identical path to slot 1 is refused");
+		CHECK(SASI_HDDBind(1, alias) == 0, "binding symlink alias to slot 1 is refused");
+		CHECK(SASI_HDDBind(0, g_paths[0]) == 1, "re-binding slot 0 to its own path succeeds");
+		unlink(alias);
+	}
+
+	/* SASI_HDDSaveAll saves multiple dirty slots, and continues past a failed slot. */
+	unmount_all();
+	mount(0, 0x90, IMG_SIZE);
+	mount(2, 0x92, IMG_SIZE);
+	write_sector(0, 0, 0, 0x31);
+	write_sector(1, 0, 0, 0x32);
+	CHECK(SASI_IsDirty(0) && SASI_IsDirty(2), "slots 0 and 2 are both dirty");
+	CHECK(SASI_HDDSaveAll() == SASI_HDD_SAVE_OK, "SASI_HDDSaveAll saves two dirty slots");
+	{
+		FILE *fp0 = fopen(g_paths[0], "rb");
+		FILE *fp2 = fopen(g_paths[2], "rb");
+		BYTE s0[SECTOR], s2[SECTOR];
+		CHECK(fp0 && fread(s0, 1, SECTOR, fp0) == SECTOR && s0[0] == 0x31, "slot 0 file updated by SASI_HDDSaveAll");
+		CHECK(fp2 && fread(s2, 1, SECTOR, fp2) == SECTOR && s2[0] == 0x32, "slot 2 file updated by SASI_HDDSaveAll");
+		if (fp0) fclose(fp0);
+		if (fp2) fclose(fp2);
+	}
+	CHECK(!SASI_IsDirty(0) && !SASI_IsDirty(2), "SASI_HDDSaveAll clears both dirty flags");
+
+	write_sector(0, 0, 1, 0x41);
+	write_sector(1, 0, 1, 0x42);
+	unlink(g_paths[0]); /* force slot 0 save to fail while slot 2 can still save */
+	CHECK(SASI_HDDSaveAll() == SASI_HDD_SAVE_FAILED, "SASI_HDDSaveAll returns FAILED when one slot fails");
+	CHECK(SASI_IsDirty(0), "failed slot 0 keeps its dirty flag");
+	CHECK(!SASI_IsDirty(2), "healthy slot 2 still saves and clears its dirty flag");
+	{
+		FILE *fp2 = fopen(g_paths[2], "rb");
+		BYTE s2[SECTOR];
+		CHECK(fp2 && fseek(fp2, SECTOR, SEEK_SET) == 0 && fread(s2, 1, SECTOR, fp2) == SECTOR && s2[0] == 0x42,
+		      "healthy slot 2 file updated despite slot 0 failure");
+		if (fp2) fclose(fp2);
+	}
 
 	/* Out-of-range slots are refused. */
 	CHECK(SASI_HDDReplaceBuffer(SASI_HDD_SLOTS, IMG_SIZE) == NULL, "slot 16 is out of range");

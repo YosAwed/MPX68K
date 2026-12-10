@@ -5,7 +5,7 @@ out=$1; shift
 mkdir -p "$out"
 for n in "$@"; do
     f="$out/sasi-hd$n.hdf"
-    dd if=/dev/zero of="$f" bs=1024 count=10197 status=none
-    printf 'SASI-HD%d' "$n" | dd of="$f" conv=notrunc status=none
+    dd if=/dev/zero of="$f" bs=1024 count=10197
+    printf 'SASI-HD%d' "$n" | dd of="$f" conv=notrunc
     echo "$f"
 done

@@ -33,7 +33,8 @@ enum {
 	SASI_HDD_SAVE_UNBOUND = 2,  // the buffer belongs to no file (loading, ejected)
 	SASI_HDD_SAVE_FAILED = 3    // could not write; the changes stay pending
 };
-void SASI_HDDBind(int slot, const char* path);
+int SASI_HDDOwningSlot(int exclude_slot, const char* path);
+int SASI_HDDBind(int slot, const char* path);
 void SASI_HDDUnbind(int slot);
 int SASI_HDDSave(int slot);
 int SASI_HDDSaveAll(void);

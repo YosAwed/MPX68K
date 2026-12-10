@@ -339,6 +339,17 @@ class GameScene: SKScene {
         // Only HD0 can be a SCSI (.hds) image.
         let allowedExtensions: Set<String> = slot == 0 ? ["hdf", "hdm", "hds"] : ["hdf", "hdm"]
         if (0..<DiskMountState.usableHDDSlots).contains(slot) && allowedExtensions.contains(extname) {
+            let owningSlot = X68000_HDDFindOwningSlot(slot, url.path)
+            if owningSlot >= 0 {
+                warningLog("Refusing duplicate HDD mount: \(url.path) is already mounted in HD\(owningSlot)", category: .fileSystem)
+                finish(.failure(NSError(
+                    domain: "MPX68K",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "このディスクイメージは既に HD\(owningSlot) にマウントされています。"]
+                )))
+                return
+            }
+
             infoLog("Loading HDD file directly: \(extname.uppercased())", category: .fileSystem)
             
             if extname == "hds" {
@@ -455,11 +466,33 @@ class GameScene: SKScene {
         }
     }
     
-    func ejectHDD(slot: Int) {
-        // Save HDD changes before ejecting
+    @discardableResult
+    func ejectHDD(slot: Int, allowDiscardPrompt: Bool = true) -> Bool {
+        // Save HDD changes before ejecting; keep the slot mounted and bound if saving fails.
         if X68000_IsHDDReady(slot) != 0 {
             infoLog("Saving HD\(slot) changes before ejecting...", category: .fileSystem)
-            X68000_SaveHDD()
+            if X68000_SaveHDDSlot(slot) == 0 {
+                errorLog("Failed to save HD\(slot) before ejecting", category: .fileSystem)
+                #if os(macOS)
+                if allowDiscardPrompt {
+                    let alert = NSAlert()
+                    alert.messageText = "HD\(slot) の変更を保存できませんでした"
+                    alert.informativeText = "イメージファイルへの書き戻しに失敗しました。このままイジェクトすると未保存の変更は失われます。"
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "キャンセル")
+                    alert.addButton(withTitle: "破棄してイジェクト")
+                    if alert.runModal() != .alertSecondButtonReturn {
+                        return false
+                    }
+                } else {
+                    showAlert(title: "HD\(slot) の変更を保存できませんでした",
+                              message: "未保存の変更を保護するため、イジェクトを中止しました。")
+                    return false
+                }
+                #else
+                return false
+                #endif
+            }
         }
 
         X68000_EjectHDD(slot)
@@ -487,12 +520,16 @@ class GameScene: SKScene {
             appDelegate.updateMenuOnFileOperation()
         }
         #endif
+        return true
     }
     
     func saveHDD() {
         infoLog("GameScene.saveHDD() called", category: .fileSystem)
         if DiskMountState.anyHDDMounted {
-            X68000_SaveHDD()
+            if X68000_SaveHDD() == 0 {
+                errorLog("Failed to save one or more HDD images", category: .fileSystem)
+                showAlert(title: "HDD の保存に失敗しました", message: "一部のハードディスクイメージを書き戻せませんでした。")
+            }
         } else {
             warningLog("No HDD loaded to save", category: .fileSystem)
         }
@@ -1346,7 +1383,9 @@ class GameScene: SKScene {
         // Save HDD before cleanup
         if DiskMountState.anyHDDMounted {
             infoLog("Final HDD save in deinit...", category: .fileSystem)
-            X68000_SaveHDD()
+            if X68000_SaveHDD() == 0 {
+                errorLog("Final HDD save in deinit failed", category: .fileSystem)
+            }
         }
         
         // Direct file writes - no timer needed
