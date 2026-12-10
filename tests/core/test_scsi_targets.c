@@ -483,10 +483,17 @@ static void check_block_driver_two_units(void)
 	      g_ram[DEV_BUF + 3] == 0x03 && g_ram[DEV_BUF + 4] == 0xF0 && g_ram[DEV_BUF + 5] == 0xFF,
 	      "unit 1: ID 2's FAT reads back packed to 12 bits");
 	/* Writing the packed FAT12 sector back (with a new cluster 4 -> 5 -> EOF chain)
-	 * must store big-endian FAT16 entries without corrupting existing links or ROOT_SEC. */
+	 * must store big-endian FAT16 entries without corrupting existing links, bad-cluster
+	 * markers (0xFFF7), or ROOT_SEC. */
 	{
 		BYTE saved_root[PSEC];
+		BYTE *fat2_mut = s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(2))] +
+		                 g_part_off[2] + FAT_SEC * PSEC;
 		const BYTE *fat2;
+		/* Seed cluster 6 with a bad-cluster marker (0xFFF7) before reading FAT. */
+		fat2_mut[12] = 0xFF;
+		fat2_mut[13] = 0xF7;
+		CHECK(dev_read(1, FAT_SEC) == 0, "unit 1: re-read FAT with bad-cluster marker succeeds");
 		memcpy(saved_root, part_sector(2, ROOT_SEC), PSEC);
 		g_ram[DEV_BUF + 6] = 0x05;
 		g_ram[DEV_BUF + 7] = 0xF0;
@@ -499,8 +506,9 @@ static void check_block_driver_two_units(void)
 		      fat2[4] == 0x00 && fat2[5] == 0x03 &&
 		      fat2[6] == 0xFF && fat2[7] == 0xFF &&
 		      fat2[8] == 0x00 && fat2[9] == 0x05 &&
-		      fat2[10] == 0xFF && fat2[11] == 0xFF,
-		      "unit 1: FAT12 write converts back to big-endian FAT16 cluster links");
+		      fat2[10] == 0xFF && fat2[11] == 0xFF &&
+		      fat2[12] == 0xFF && fat2[13] == 0xF7,
+		      "unit 1: FAT12 write converts back to big-endian FAT16 and preserves bad-cluster 0xFFF7");
 		CHECK(memcmp(part_sector(2, ROOT_SEC), saved_root, PSEC) == 0,
 		      "unit 1: FAT12 write does not overwrite adjacent sectors");
 		CHECK(dev_read(1, FAT_SEC) == 0 &&
@@ -530,6 +538,28 @@ static void check_block_driver_two_units(void)
 	CHECK(dev_read(0, 7) == 0 && memcmp(g_ram + DEV_BUF, part_sector(0, 7), PSEC) == 0,
 	      "unit 0 still reads after ID 2 is ejected");
 	g_mounted[2] = 1;
+
+	/* Absolute raw sector writes (when absolute_sectors == 1) must write raw bytes at
+	 * absolute offset rather than misclassifying sector 1 as partition-relative FAT. */
+	{
+		BYTE saved_part_fat[PSEC];
+		BYTE *id2_buf = s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(2))];
+		memcpy(saved_part_fat, part_sector(2, FAT_SEC), PSEC);
+		/* Fresh INIT leaves absolute_sectors == -1 so reading 48 + ROOT_SEC (51) selects absolute mode. */
+		boot_driver();
+		CHECK(dev_request(0, 0, BRK_IN, 0, 0) == 0, "fresh INIT before absolute-mode check succeeds");
+		CHECK(dev_read(1, 48 + ROOT_SEC) == 0, "unit 1: absolute READ of hidden+ROOT_SEC succeeds");
+		memset(g_ram + DEV_BUF, 0xAB, PSEC);
+		CHECK(dev_request(1, 8, DEV_BUF, 1, FAT_SEC) == 0,
+		      "unit 1: absolute WRITE of raw sector 1 succeeds");
+		CHECK(id2_buf[FAT_SEC * PSEC] == 0xAB && id2_buf[FAT_SEC * PSEC + PSEC - 1] == 0xAB,
+		      "unit 1: absolute WRITE lands at raw image offset 1*PSEC");
+		CHECK(memcmp(part_sector(2, FAT_SEC), saved_part_fat, PSEC) == 0,
+		      "unit 1: absolute WRITE of sector 1 does not alter partition FAT");
+		CHECK(dev_read(1, FAT_SEC) == 0 && g_ram[DEV_BUF] == 0xAB && g_ram[DEV_BUF + PSEC - 1] == 0xAB,
+		      "unit 1: absolute READ of raw sector 1 returns raw bytes without FAT12 conversion");
+		SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(2));
+	}
 	g_mounted[4] = 0;
 }
 
@@ -645,6 +675,19 @@ int main(void)
 	CHECK(datain(BLOCK) == NO_DEVICE,
 	      "DATAIN after ejecting selected ID 4 fails instead of falling back to ID 0");
 	g_mounted[4] = 1;
+
+	/* Replacing a selected target's image between CMDOUT and DATAOUT must also fail
+	 * so the stale WRITE does not corrupt the newly mounted image. */
+	for (int slot = 0; slot < HDD_IMAGE_SLOTS; slot++) SASI_ClearDirtyFlag(slot);
+	CHECK(select_id(4) == 0, "SELECT of ID 4 before replacement answers");
+	write10(2, 1);
+	mount(4, 32 + 16 * 4);  /* replaces buffer & bumps SASI_HDDGeneration while ID 4 stays mounted */
+	SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(4));
+	memset(g_ram + BUF, 0xCC, BLOCK);
+	CHECK(dataout(BLOCK) == NO_DEVICE &&
+	      s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(4))][2 * BLOCK] == 'B' &&
+	      !SASI_IsDirty(SCSI_TARGET_SLOT(4)),
+	      "DATAOUT after replacing selected ID 4 fails without writing or dirtying new image");
 
 	/* A 1024-byte-block data target uses 1024-byte blocks across CDB READ CAPACITY / READ(10) / WRITE(10). */
 	{

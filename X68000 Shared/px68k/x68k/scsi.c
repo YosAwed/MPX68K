@@ -133,6 +133,7 @@ static BYTE s_spc_regs[0x20];  // mirrors for SPC register writes
 static BYTE  s_spc_cdb[16];         // Command Descriptor Block buffer
 static DWORD s_spc_cdb_len;         // bytes received in CDB
 static BYTE  s_spc_target_id;       // selected target ID
+static unsigned int s_spc_target_gen; // target slot generation at SELECT
 static BYTE  s_spc_status_byte;     // status for _S_STSIN (0x00=GOOD)
 static BYTE  s_spc_message_byte;    // message for _S_MSGIN (0x00=Command Complete)
 static int   s_spc_cmd_valid;       // 1 if CDB has been received and parsed
@@ -1476,6 +1477,7 @@ void SCSI_Init(void)
 	memset(s_spc_cdb, 0, sizeof(s_spc_cdb));
 	s_spc_cdb_len = 0;
 	s_spc_target_id = 0;
+	s_spc_target_gen = SASI_HDDGeneration(0);
 	s_spc_status_byte = 0;
 	s_spc_message_byte = 0;
 	s_spc_cmd_valid = 0;
@@ -2298,7 +2300,7 @@ static void SCSI_WriteFAT12ToFAT16Sector(const SCSI_DevUnit* u,
 			}
 		}
 
-		if (entry12 == 0xFFF && existing16 >= 0xFFF0 && clus < 2) {
+		if (entry12 == 0xFFF && existing16 >= 0xFFF0) {
 			entry16 = existing16;
 		} else if (entry12 >= 0xFF0) {
 			entry16 = (WORD)(0xF000 | entry12);
@@ -2910,13 +2912,24 @@ static int SCSI_IOCSTarget(BYTE cmd, DWORD d1, DWORD d4)
 }
 
 // The target of the low-level command sequence: the one SELECT chose, or
-// SCSI_NO_TARGET when that target is no longer present.
+// SCSI_NO_TARGET when that target is no longer present or its image was replaced.
 static int SCSI_SelectedTarget(void)
 {
-	if (s_spc_target_id == 0) {
+	int t;
+	if (X68000_GetStorageBusMode() == 2) {
 		return 0;
 	}
-	return SCSI_IsDataTarget(s_spc_target_id) ? (int)s_spc_target_id : SCSI_NO_TARGET;
+	if (s_spc_target_id == 0) {
+		t = 0;
+	} else if (SCSI_IsDataTarget(s_spc_target_id)) {
+		t = (int)s_spc_target_id;
+	} else {
+		return SCSI_NO_TARGET;
+	}
+	if (SASI_HDDGeneration(SCSI_TARGET_SLOT(t)) != s_spc_target_gen) {
+		return SCSI_NO_TARGET;
+	}
+	return t;
 }
 
 // _S_READ/_S_WRITE/_S_READEXT/_S_WRITEEXT on data target id as the IOCS
@@ -2986,6 +2999,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 	if (target == SCSI_NO_TARGET) {
 		if (cmd == 0x01 || cmd == 0xA1 || cmd == 0xA2) {
 			s_spc_target_id = (BYTE)(d4 & 0xffU);
+			s_spc_target_gen = 0;
 			s_spc_cdb_len = 0;
 			s_spc_cmd_valid = 0;
 			s_spc_status_byte = 0x02;
@@ -3703,6 +3717,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 	case 0xA2:  // _S_SELECTA: select with ATN
 		// d4 = target ID, d5 = initiator ID.
 		s_spc_target_id = (BYTE)target;
+		s_spc_target_gen = (X68000_GetStorageBusMode() == 2) ? 0 : SASI_HDDGeneration(SCSI_TARGET_SLOT(target));
 		s_spc_cdb_len = 0;
 		s_spc_cmd_valid = 0;
 		s_spc_status_byte = 0x00;   // GOOD
@@ -5721,7 +5736,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		// The disk image has 16-bit FAT entries but the kernel uses 12-bit
 		// FAT (totalClus < 4085).  Convert each 16-bit entry to a 12-bit
 		// packed entry so the kernel can follow cluster chains correctly.
-		if (u->need_fat16to12 && u->fat_start_sector > 0) {
+		if (useRelative && u->need_fat16to12 && u->fat_start_sector > 0) {
 			DWORD fatEnd = u->fat_start_sector +
 			               u->fat_sectors * u->fat_count;
 			if (startSec >= u->fat_start_sector && startSec < fatEnd) {
@@ -6176,7 +6191,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		{
 			BYTE* targetBuf = SCSI_TargetBuf(u->target);
 			unsigned long long imgSize = (unsigned long long)SCSI_ImgSize(u->target);
-			DWORD fatEnd = (u->need_fat16to12 && u->fat_start_sector > 0 &&
+			DWORD fatEnd = (useRelative && u->need_fat16to12 && u->fat_start_sector > 0 &&
 			                u->fat_sectors > 0 && u->fat_count > 0)
 			               ? (u->fat_start_sector + u->fat_sectors * u->fat_count)
 			               : 0;

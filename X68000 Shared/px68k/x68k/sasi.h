@@ -41,6 +41,7 @@ enum {
 int SASI_HDDOwningSlot(int exclude_slot, const char* path);
 int SASI_HDDBind(int slot, const char* path);
 void SASI_HDDUnbind(int slot);
+unsigned int SASI_HDDGeneration(int slot);
 int SASI_HDDSave(int slot);
 int SASI_HDDSaveAll(void);
 BYTE* SASI_HDDReplaceBuffer(int slot, long size);
