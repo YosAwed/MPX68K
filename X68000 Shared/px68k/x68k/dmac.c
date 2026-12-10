@@ -22,12 +22,15 @@ static int DMA_IntCH = 0;
 static int DMA_LastInt = 0;
 static int (*IsReady[4])(void) = { 0, 0, 0, 0 };
 
-#define DMAINT(ch)     if ( DMA[ch].CCR&0x08 )	{ DMA_IntCH |= (1<<ch); IRQH_Int(3, &DMA_Int); }
-#define DMAERR(ch,err) DMA[ch].CER  = err; \
-                       DMA[ch].CSR |= 0x10; \
-                       DMA[ch].CSR &= 0xf7; \
-                       DMA[ch].CCR &= 0x7f; \
-                       DMAINT(ch)
+// どちらも { } で包む。DMAERR は複数の文で、最後が DMAINT の if なので、
+// 「if (...) DMAERR(ch,a) else DMAERR(ch,b)」の else が DMAINT の if に付いていた
+// （割り込み許可 CCR bit3 が落ちていると、条件に関係なく CER が b になる）。
+#define DMAINT(ch)     { if ( DMA[ch].CCR&0x08 )	{ DMA_IntCH |= (1<<ch); IRQH_Int(3, &DMA_Int); } }
+#define DMAERR(ch,err) { DMA[ch].CER  = err; \
+                         DMA[ch].CSR |= 0x10; \
+                         DMA[ch].CSR &= 0xf7; \
+                         DMA[ch].CCR &= 0x7f; \
+                         DMAINT(ch) }
 
 
 static int DMA_DummyIsReady(void)
