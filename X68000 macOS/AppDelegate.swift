@@ -773,8 +773,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         hddMenu.addItem(busMenuItem)
 
         // SASI Drives submenu: one entry per HDD slot (slot = ID * 2 + unit).
-        // As with SCSI Devices, the HD1+ parents are enabled from
-        // menuWillOpen(_:) because NSMenu always enables submenu parents.
+        // As with SCSI Devices, the entries are enabled from menuWillOpen(_:)
+        // (SASI bus only) because NSMenu always enables submenu parents.
         let sasiDrivesMenuItem = NSMenuItem(title: "SASI Drives", action: nil, keyEquivalent: "")
         sasiDrivesMenuItem.identifier = NSUserInterfaceItemIdentifier("SASI-drives")
         let sasiDrivesMenu = NSMenu(title: "SASI Drives")
@@ -2835,9 +2835,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 infoText += "• \(driveName): \(fddState.fileName) (\(fddState.isReadOnly ? "Read-Only" : "Read-Write"))\n"
             }
             
-            if let hddState = lastState.hddState {
-                infoText += "\nHard Drive:\n"
-                infoText += "• HDD: \(hddState.fileName) (\(hddState.isReadOnly ? "Read-Only" : "Read-Write"))\n"
+            if !lastState.hddStates.isEmpty {
+                infoText += "\nHard Drives:\n"
+                for hddState in lastState.hddStates.sorted(by: { $0.slot < $1.slot }) {
+                    infoText += "• HD\(hddState.slot): \(hddState.fileName) (\(hddState.isReadOnly ? "Read-Only" : "Read-Write"))\n"
+                }
             } else {
                 infoText += "\nHard Drive: Not mounted\n"
             }
@@ -3643,8 +3645,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         updateSASIDriveTitles(in: menu)
         if let drivesMenu = menu.items.first(where: { $0.identifier?.rawValue == "SASI-drives" })?.submenu {
             for item in drivesMenu.items {
-                // HD0 stays reachable on every bus: it shows the SCSI image too.
-                item.isEnabled = item.tag == 0 || coreGetStorageBusMode() == .sasi
+                item.isEnabled = coreGetStorageBusMode() == .sasi
             }
         }
         guard let scsiDevicesItem = menu.items.first(where: {
