@@ -222,7 +222,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             return false
         }
 
-        guard let p = X68000_GetDiskImageBufferPointer(4, Int(fileSize)) else {
+        guard let p = X68000_GetHDDImageBufferPointer(0, Int(fileSize)) else {
             errorLog("Failed to get SCSI preload buffer pointer", category: .fileSystem)
             return false
         }
@@ -278,7 +278,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                     defaults.scsi0Ready = true
                     defaults.scsi0Filename = url.path
                     defaults.storageBusMode = .scsi
-                    DiskStateManager.shared.recordHDDMount(url, bookmarkData: bookmarkData)
+                    DiskStateManager.shared.recordHDDMount(url, slot: 0, bookmarkData: bookmarkData)
                     DiskStateManager.shared.saveCurrentState()
                     NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
                     self.updateMenuOnFileOperation()
@@ -2407,7 +2407,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
     @IBAction func saveHDD(_ sender: Any) {
         gameViewController?.gameScene?.saveHDD()
     }
-    
+
     // MARK: - Storage Bus Mode Actions
     @objc func setStorageBusSASI(_ sender: Any?) {
         guard coreGetStorageBusMode() != .sasi else { return }
@@ -2435,7 +2435,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             if alert.runModal() != .alertFirstButtonReturn { return }
             if coreEjectSCSI0() {
                 clearPersistedSCSI0State()
-                DiskStateManager.shared.recordHDDEject()
+                DiskStateManager.shared.recordHDDEject(slot: 0)
             }
         }
 
@@ -2472,7 +2472,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             alert.addButton(withTitle: "Switch")
             alert.addButton(withTitle: "Cancel")
             if alert.runModal() != .alertFirstButtonReturn { return }
-            gameViewController?.ejectHDD(self)
+            gameViewController?.ejectHDD(slot: 0)
         }
 
         coreSetStorageBusMode(.scsi)
@@ -2495,7 +2495,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             if alert.runModal() != .alertFirstButtonReturn { return }
             if coreEjectSCSI0() {
                 clearPersistedSCSI0State()
-                DiskStateManager.shared.recordHDDEject()
+                DiskStateManager.shared.recordHDDEject(slot: 0)
             }
         } else if getCachedHDDReady() {
             let alert = NSAlert()
@@ -2505,7 +2505,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             alert.addButton(withTitle: "Switch")
             alert.addButton(withTitle: "Cancel")
             if alert.runModal() != .alertFirstButtonReturn { return }
-            gameViewController?.ejectHDD(self)
+            gameViewController?.ejectHDD(slot: 0)
         }
 
         coreSetStorageBusMode(.scsiU)
@@ -3047,7 +3047,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDReady[0] = X68000_IsFDDReady(0) != 0
             cachedFDDReady[1] = X68000_IsFDDReady(1) != 0
-            cachedHDDReady = X68000_IsHDDReady() != 0
+            cachedHDDReady = X68000_IsHDDReady(0) != 0
             lastDriveStatusCheck = now
         }
         return cachedFDDReady[drive] ?? false
@@ -3058,7 +3058,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDFilename[0] = X68000_GetFDDFilename(0) != nil ? String(cString: X68000_GetFDDFilename(0)!) : nil
             cachedFDDFilename[1] = X68000_GetFDDFilename(1) != nil ? String(cString: X68000_GetFDDFilename(1)!) : nil
-            cachedHDDFilename = X68000_GetHDDFilename() != nil ? String(cString: X68000_GetHDDFilename()!) : nil
+            cachedHDDFilename = X68000_GetHDDFilename(0) != nil ? String(cString: X68000_GetHDDFilename(0)!) : nil
             lastDriveStatusCheck = now
         }
         return cachedFDDFilename[drive] ?? nil
@@ -3069,7 +3069,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDReady[0] = X68000_IsFDDReady(0) != 0
             cachedFDDReady[1] = X68000_IsFDDReady(1) != 0
-            cachedHDDReady = X68000_IsHDDReady() != 0
+            cachedHDDReady = X68000_IsHDDReady(0) != 0
             lastDriveStatusCheck = now
         }
         return cachedHDDReady
@@ -3080,7 +3080,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if now - lastDriveStatusCheck > driveStatusCheckInterval {
             cachedFDDFilename[0] = X68000_GetFDDFilename(0) != nil ? String(cString: X68000_GetFDDFilename(0)!) : nil
             cachedFDDFilename[1] = X68000_GetFDDFilename(1) != nil ? String(cString: X68000_GetFDDFilename(1)!) : nil
-            cachedHDDFilename = X68000_GetHDDFilename() != nil ? String(cString: X68000_GetHDDFilename()!) : nil
+            cachedHDDFilename = X68000_GetHDDFilename(0) != nil ? String(cString: X68000_GetHDDFilename(0)!) : nil
             lastDriveStatusCheck = now
         }
         return cachedHDDFilename

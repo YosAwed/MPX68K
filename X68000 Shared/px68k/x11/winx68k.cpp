@@ -109,17 +109,15 @@ static int SASI_IPLROM_loaded = 0;
 static int s_scsi_ipl_needs_restore = 0;  // set when SASI IPLROM0 overrides IPL
 static BYTE s_sram_sasi[0x4000];          // separate SRAM state for SASI mode
 static int s_sram_sasi_valid = 0;         // 1 = s_sram_sasi has been initialized
-extern BYTE* s_disk_image_buffer[5];
-extern long s_disk_image_buffer_size[5];
 
 static int WinX68k_SASIImageHasBootSector(void) {
 	int i;
 	const int bootOffset = 4 * 256;
-	if (s_disk_image_buffer[4] == NULL || s_disk_image_buffer_size[4] < (bootOffset + 256)) {
+	if (s_disk_image_buffer[HDD_BUFFER_INDEX(0)] == NULL || s_disk_image_buffer_size[HDD_BUFFER_INDEX(0)] < (bootOffset + 256)) {
 		return 0;
 	}
 	for (i = 0; i < 256; ++i) {
-		if (s_disk_image_buffer[4][bootOffset + i] != 0x00) {
+		if (s_disk_image_buffer[HDD_BUFFER_INDEX(0)][bootOffset + i] != 0x00) {
 			return 1;
 		}
 	}
@@ -197,8 +195,6 @@ X68000_NormalizeDecodedIplIocsHandler(DWORD decoded, DWORD sourceRaw, int* outCa
     return eff;
 }
 
-extern BYTE* s_disk_image_buffer[5];
-extern long s_disk_image_buffer_size[5];
 
 // Runtime file logging is disabled by default, as in scsi.c, irqh.c and
 // mem_wrap.c: it writes into the user's Documents/MPX68K folder and /tmp.
@@ -1286,7 +1282,7 @@ static void MonitorDiagnosticSnapshot_Update(void)
     next.valid = 1;
     next.storageBusMode = g_storage_bus_mode;
     next.scsi0Mounted = g_scsi0_mounted;
-    next.scsiImageBytes = s_disk_image_buffer_size[4];
+    next.scsiImageBytes = s_disk_image_buffer_size[HDD_BUFFER_INDEX(0)];
     next.scsiBootPending = g_scsi_boot_pending;
     next.scsiDeviceDriverEnabled = g_enable_scsi_dev_driver;
     next.scsiDeviceLinked = SCSI_IsDeviceLinked();
@@ -1489,15 +1485,12 @@ void X68000_Mouse_SetAbsolute(float x, float y) {
 
 void FDD_SetFD(int drive, char* filename, int readonly);
 
-BYTE* s_disk_image_buffer[5] = {0};    // Dynamic allocation up to 80MB
-long s_disk_image_buffer_size[5] = {0};
+BYTE* s_disk_image_buffer[DISK_IMAGE_BUFFER_COUNT] = {0};    // Dynamic allocation up to 80MB
+long s_disk_image_buffer_size[DISK_IMAGE_BUFFER_COUNT] = {0};
 
 BYTE* X68000_GetDiskImageBufferPointer( const long drive, const long size ){
-	if ( drive == 4 ) {
-		// The HDD buffer: save the old image's pending writes and unbind it
-		// from its file before the next image is read in. NULL (load
-		// refused, old image kept) when those writes cannot be saved.
-		return SASI_HDDReplaceBuffer( size );
+	if ( drive < 0 || drive >= 4 ) {
+		return NULL;
 	}
 	if ( s_disk_image_buffer[drive] != NULL ){
 		free( s_disk_image_buffer[drive] );
@@ -1585,91 +1578,79 @@ const char* X68000_GetFDDFilename( const long drive )
     printf("X68000_GetFDDFilename(%ld) - invalid drive, returning empty string\n", drive);
     return "";
 }
-/*
-BYTE* X68000_GetHDDImageBufferPointer( const long size ){
-	if ( s_disk_image_buffer[4] != NULL ){
-		free( s_disk_image_buffer[4] );
-		s_disk_image_buffer[4] = NULL;
-	}
-	s_disk_image_buffer[4] = (BYTE*)malloc( size );
-	return s_disk_image_buffer[4];
+// The HDD buffer of slot: save the old image's pending writes and unbind it
+// from its file before the next image is read in. NULL (load refused, old
+// image kept) when those writes cannot be saved.
+BYTE* X68000_GetHDDImageBufferPointer( const long slot, const long size ){
+	return SASI_HDDReplaceBuffer( (int)slot, size );
 }
-*/
-void X68000_LoadHDD( const char* filename )
+void X68000_LoadHDD( const long slot, const char* filename )
 {
-	printf("X68000_LoadHDD( \"%s\" )\n", filename);
-
-	// Set HDD image path for all SASI device indices
-	// SASI uses Config.HDImage[SASI_Device*2+SASI_Unit] for access
-	// Human68k may use different SASI IDs, so set all indices
-	for (int i = 0; i < 16; i++) {
-		strncpy(Config.HDImage[i], filename, MAX_PATH);
+	printf("X68000_LoadHDD( %ld, \"%s\" )\n", slot, filename);
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return;
 	}
+
+	strncpy(Config.HDImage[slot], filename, MAX_PATH - 1);
+	Config.HDImage[slot][MAX_PATH - 1] = '\0';
 	// The buffer now holds this file's image: saves write it back here.
-	SASI_HDDBind(filename);
+	SASI_HDDBind((int)slot, filename);
 
 	// SRAM boot device is managed by SRAM.DAT / SRAM_Init.
 	// Do NOT force $80 here - respect the user's SWITCH.X settings.
 	{
 		char dbg2[256];
-		snprintf(dbg2, sizeof(dbg2), "LOADHDD SRAM[18]=$%02X file='%.60s' buf=%p size=%ld",
-			(unsigned)SRAM[0x18 ^ 1],
-			filename, s_disk_image_buffer[4], s_disk_image_buffer_size[4]);
+		snprintf(dbg2, sizeof(dbg2), "LOADHDD slot=%ld SRAM[18]=$%02X file='%.60s' buf=%p size=%ld",
+			slot, (unsigned)SRAM[0x18 ^ 1],
+			filename, s_disk_image_buffer[HDD_BUFFER_INDEX(slot)], s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)]);
 		DebugLog(dbg2);
 	}
 
-	// Get HDD image size from memory buffer (set by Swift side)
-	// This avoids file access issues in sandboxed environment
-	if (s_disk_image_buffer[4] != NULL && s_disk_image_buffer_size[4] > 0) {
-		DWORD size = (DWORD)s_disk_image_buffer_size[4];
-
-		// Report size to SASI for all drive indices
-		for (int i = 0; i < 5; i++) {
-			SASI_SetImageSize(i, size);
-		}
-
-		printf("HDD image size: %ld bytes (%ld MB) - from memory buffer\n",
-		       s_disk_image_buffer_size[4], s_disk_image_buffer_size[4] / (1024*1024));
-	} else {
+	if (s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] == NULL || s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] <= 0) {
 		printf("Warning: HDD buffer not initialized for: %s\n", filename);
 	}
 }
 
-void X68000_EjectHDD()
+void X68000_EjectHDD( const long slot )
 {
-	printf("X68000_EjectHDD()\n");
-	// Clear all SASI device indices
-	for (int i = 0; i < 16; i++) {
-		Config.HDImage[i][0] = '\0';
+	printf("X68000_EjectHDD(%ld)\n", slot);
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return;
 	}
-	SASI_HDDUnbind();
+	Config.HDImage[slot][0] = '\0';
+	SASI_HDDUnbind((int)slot);
 }
 
-const int X68000_IsHDDReady()
+const int X68000_IsHDDReady( const long slot )
 {
-	return (Config.HDImage[0][0] != '\0') ? 1 : 0;
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return 0;
+	}
+	return (Config.HDImage[slot][0] != '\0') ? 1 : 0;
 }
 
-const char* X68000_GetHDDFilename()
+const char* X68000_GetHDDFilename( const long slot )
 {
-	return Config.HDImage[0];
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return "";
+	}
+	return Config.HDImage[slot];
 }
 
 void X68000_SaveHDD()
 {
-	// Writes the guest's changes back to the image file the buffer was read
-	// from, and only when there are changes (this runs on every app
+	// Writes the guest's changes back to the image files the buffers were
+	// read from, and only when there are changes (this runs on every app
 	// deactivation via saveSRAM). SCSI-U writes go straight to the device.
 	if (g_storage_bus_mode == 2) {
 		return;
 	}
-	SASI_HDDSave();
+	SASI_HDDSaveAll();
 }
 
-const int X68000_IsHDDDirty()
+const int X68000_IsHDDDirty( const long slot )
 {
-	// Return dirty flag status for primary HDD (drive 0)
-	return SASI_IsDirty(0) ? 1 : 0;
+	return SASI_IsDirty((int)slot) ? 1 : 0;
 }
 
 int X68000_GetStorageBusMode()
@@ -1743,7 +1724,7 @@ int X68000_SCSI_Mount(int host, int id, const char* path, int flags)
 		SCSIU_StopBridge();
 	}
 
-	if (s_disk_image_buffer[4] == NULL || s_disk_image_buffer_size[4] <= 0) {
+	if (s_disk_image_buffer[HDD_BUFFER_INDEX(0)] == NULL || s_disk_image_buffer_size[HDD_BUFFER_INDEX(0)] <= 0) {
 		printf("X68000_SCSI_Mount: HDD buffer not initialized for %s\n", path);
 		return 0;
 	}
@@ -1757,7 +1738,7 @@ int X68000_SCSI_Mount(int host, int id, const char* path, int flags)
 	// Keep SASI metadata in sync as a compatibility fallback.
 	// Some Human68k builds still probe SASI path during late init even
 	// when SCSI boot was used; clearing this state breaks COMMAND load.
-	X68000_LoadHDD(path);
+	X68000_LoadHDD(0, path);
 	X68000_AppendSCSILog("SCSI_MOUNT OK");
 
 	return 1;
@@ -1771,7 +1752,7 @@ int X68000_SCSI_Eject(int host, int id)
 
 	WinX68k_ClearSCSIImageState();
 	SCSI_InvalidateTransferCache();
-	X68000_EjectHDD();
+	X68000_EjectHDD(0);
 	return 1;
 }
 
@@ -1786,7 +1767,7 @@ int X68000_SCSIU_Connect(void)
 
 	if (g_scsi0_mounted) {
 		WinX68k_ClearSCSIImageState();
-		X68000_EjectHDD();
+		X68000_EjectHDD(0);
 	}
 
 	g_storage_bus_mode = 2;
@@ -2306,7 +2287,8 @@ static void monitor_format_scsi(char** cursor, int* remaining)
                     "SASI ready=%d dirty0=%d dirty1=%d size0=%u size1=%u name0=%s name1=%s\n",
                     SASI_IsReady(),
                     SASI_IsDirty(0), SASI_IsDirty(1),
-                    (unsigned int)SASI_GetImageSize(0), (unsigned int)SASI_GetImageSize(1),
+                    (unsigned int)s_disk_image_buffer_size[HDD_BUFFER_INDEX(0)],
+                    (unsigned int)s_disk_image_buffer_size[HDD_BUFFER_INDEX(1)],
                     SASI_Name[0][0] ? SASI_Name[0] : "(none)",
                     SASI_Name[1][0] ? SASI_Name[1] : "(none)");
 }
