@@ -141,21 +141,9 @@ static int   s_spc_cmd_valid;       // 1 if CDB has been received and parsed
 static DWORD s_scsi_dev_reqpkt = 0;   // saved A5 from strategy call
 static int s_scsi_dev_linked = 0;     // device chain linked flag
 static int s_scsi_boot_done = 0;      // boot already executed this session
-static DWORD s_scsi_partition_byte_offset = 0; // partition start in image (bytes)
-static DWORD s_scsi_sector_size = 1024;        // logical sector size from BPB
-static DWORD s_scsi_bpb_ram_addr = 0;
 static DWORD s_scsi_bpbptr_ram_addr = 0;
 static BYTE s_scsi_drvchk_state = 0x00;        // Fixed disk: no changeable media flag
 static BYTE s_scsi_devhdr_next[4] = { 0xFF, 0xFF, 0xFF, 0xFF }; // Writable shadow of $EA0100-$EA0103
-static DWORD s_scsi_root_dir_start_sector = 0;
-static DWORD s_scsi_root_dir_sector_count = 0;
-// -1: unknown, 0: partition-relative sectors, 1: absolute sectors
-static int s_scsi_dev_absolute_sectors = -1;
-static DWORD s_scsi_fat_start_sector = 0;      // FAT start sector (from BPB)
-static DWORD s_scsi_fat_sectors = 0;            // sectors per FAT
-static DWORD s_scsi_fat_count = 0;              // number of FATs
-static DWORD s_scsi_total_sectors = 0;          // partition sectors (BPB nsize/huge)
-static int s_scsi_need_fat16to12 = 0;           // FAT16→FAT12 conversion needed
 static int s_scsi_fat16_fixed = 0;              // FAT16 DPB fix applied
 static DWORD s_scsi_config_sector = 0;          // CONFIG.SYS sector number
 static DWORD s_scsi_config_size = 0;            // CONFIG.SYS file size (bytes)
@@ -168,9 +156,6 @@ static DWORD s_scsi_config_orig_size = 0;       // on-disk CONFIG.SYS size
 static DWORD s_scsi_config_append_pos = 0;      // insert offset within the file
 static DWORD s_scsi_config_append_len = 0;      // bytes added (0 = inactive)
 static int s_scsi_config_append_crlf = 0;       // prefix CRLF before SHELL line
-static int s_scsi_media_check_count = 0;        // MEDIA CHECK call counter
-static DWORD s_scsi_data_start_sector = 0;      // first data sector (partition-relative)
-static BYTE s_scsi_sec_per_clus = 1;            // sectors per cluster
 static DWORD s_scsi_dpb_addr = 0;               // cached DPB address for our device
 static int s_scsi_boot_activity = 0;            // observed boot/IOCS trap traffic
 static int s_scsi_driver_activity = 0;          // observed block-driver trap traffic
@@ -180,6 +165,38 @@ static DWORD s_scsi_deferred_d5 = 0;            // pending sector-size code
 
 #define SCSI_BPB_RAM_ADDR    0x000C00
 #define SCSI_BPBPTR_RAM_ADDR 0x000C30
+
+// One unit of the block device driver: the Human68k partition it exposes.
+// Unit 0 is SCSI ID 0's boot partition.
+typedef struct {
+	int target;                    // SCSI ID whose image holds the partition
+	DWORD partition_byte_offset;   // partition start in image (bytes)
+	DWORD sector_size;             // logical sector size from BPB
+	DWORD bpb_ram_addr;
+	DWORD root_dir_start_sector;
+	DWORD root_dir_sector_count;
+	int absolute_sectors;          // -1: unknown, 0: partition-relative sectors, 1: absolute sectors
+	DWORD fat_start_sector;        // FAT start sector (from BPB)
+	DWORD fat_sectors;             // sectors per FAT
+	DWORD fat_count;               // number of FATs
+	DWORD total_sectors;           // partition sectors (BPB nsize/huge)
+	int need_fat16to12;            // FAT16→FAT12 conversion needed
+	int media_check_count;         // MEDIA CHECK call counter
+	DWORD data_start_sector;       // first data sector (partition-relative)
+	BYTE sec_per_clus;             // sectors per cluster
+} SCSI_DevUnit;
+
+#define SCSI_DEV_MAX_UNITS 7
+static SCSI_DevUnit s_scsi_unit[SCSI_DEV_MAX_UNITS];
+
+static void SCSI_ResetDevUnits(void)
+{
+	memset(s_scsi_unit, 0, sizeof(s_scsi_unit));
+	s_scsi_unit[0].sector_size = 1024;
+	s_scsi_unit[0].bpb_ram_addr = SCSI_BPB_RAM_ADDR;
+	s_scsi_unit[0].absolute_sectors = -1;
+	s_scsi_unit[0].sec_per_clus = 1;
+}
 
 static void SCSI_LogInit(void);
 static int SCSI_HasExternalROM(void);
@@ -1437,9 +1454,7 @@ void SCSI_Init(void)
 	s_scsi_devhdr_next[1] = 0xFF;
 	s_scsi_devhdr_next[2] = 0xFF;
 	s_scsi_devhdr_next[3] = 0xFF;
-	s_scsi_partition_byte_offset = 0;
-	s_scsi_sector_size = 1024;
-	s_scsi_bpb_ram_addr = SCSI_BPB_RAM_ADDR;
+	SCSI_ResetDevUnits();
 	s_scsi_bpbptr_ram_addr = SCSI_BPBPTR_RAM_ADDR;
 	s_scsi_drvchk_state = 0x00;
 	// Low-level SCSI IOCS state
@@ -1449,14 +1464,6 @@ void SCSI_Init(void)
 	s_spc_status_byte = 0;
 	s_spc_message_byte = 0;
 	s_spc_cmd_valid = 0;
-	s_scsi_root_dir_start_sector = 0;
-	s_scsi_root_dir_sector_count = 0;
-	s_scsi_dev_absolute_sectors = -1;
-	s_scsi_fat_start_sector = 0;
-	s_scsi_fat_sectors = 0;
-	s_scsi_fat_count = 0;
-	s_scsi_total_sectors = 0;
-	s_scsi_need_fat16to12 = 0;
 	s_scsi_fat16_fixed = 0;
 	s_scsi_config_sector = 0;
 	s_scsi_config_size = 0;
@@ -1466,9 +1473,6 @@ void SCSI_Init(void)
 	s_scsi_config_append_pos = 0;
 	s_scsi_config_append_len = 0;
 	s_scsi_config_append_crlf = 0;
-	s_scsi_media_check_count = 0;
-	s_scsi_data_start_sector = 0;
-	s_scsi_sec_per_clus = 1;
 	s_scsi_dpb_addr = 0;
 	s_scsi_boot_activity = 0;
 	s_scsi_driver_activity = 0;
@@ -2018,8 +2022,8 @@ static void SCSI_NormalizeRootShortNames(DWORD bufAddr, DWORD startSec,
                                          DWORD count, DWORD secSize)
 {
 	DWORD s;
-	DWORD rootStart = s_scsi_root_dir_start_sector;
-	DWORD rootCount = s_scsi_root_dir_sector_count;
+	DWORD rootStart = s_scsi_unit[0].root_dir_start_sector;
+	DWORD rootCount = s_scsi_unit[0].root_dir_sector_count;
 	DWORD changed = 0;
 	char logLine[128];
 
@@ -2084,10 +2088,10 @@ static const BYTE* SCSI_PartitionSectorPtr(DWORD sec, DWORD len)
 {
 	BYTE* img = SCSI_ImgBuf(0);
 	long imgSize = SCSI_ImgSize(0);
-	unsigned long long off = (unsigned long long)sec * (unsigned long long)s_scsi_sector_size;
+	unsigned long long off = (unsigned long long)sec * (unsigned long long)s_scsi_unit[0].sector_size;
 
-	if (s_scsi_dev_absolute_sectors != 1) {
-		off += (unsigned long long)s_scsi_partition_byte_offset;
+	if (s_scsi_unit[0].absolute_sectors != 1) {
+		off += (unsigned long long)s_scsi_unit[0].partition_byte_offset;
 	}
 	if (img == NULL || imgSize <= 0 || off + len > (unsigned long long)imgSize) {
 		return NULL;
@@ -2131,10 +2135,10 @@ static void SCSI_PlanConfigShellAppend(DWORD cfgSec, DWORD fileSize)
 	s_scsi_config_append_crlf = 0;
 
 	// Keep the patch within the first sector the kernel reads.
-	if (fileSize == 0 || fileSize >= s_scsi_sector_size) {
+	if (fileSize == 0 || fileSize >= s_scsi_unit[0].sector_size) {
 		return;
 	}
-	text = SCSI_PartitionSectorPtr(cfgSec, s_scsi_sector_size);
+	text = SCSI_PartitionSectorPtr(cfgSec, s_scsi_unit[0].sector_size);
 	if (text == NULL) {
 		return;
 	}
@@ -2162,7 +2166,7 @@ static void SCSI_PlanConfigShellAppend(DWORD cfgSec, DWORD fileSize)
 	s_scsi_config_append_crlf = (textLen > 0 && text[textLen - 1] != 0x0A) ? 1 : 0;
 	insertLen = shellLen + (s_scsi_config_append_crlf ? 2U : 0U);
 	// Anything after the text (normally a single ^Z) is kept behind the line.
-	if (fileSize + insertLen > s_scsi_sector_size) {
+	if (fileSize + insertLen > s_scsi_unit[0].sector_size) {
 		return;
 	}
 	s_scsi_config_append_pos = textLen;
@@ -2175,8 +2179,8 @@ static void SCSI_RestoreConfigSizeInDirBuf(BYTE* buf, DWORD startSec,
                                            DWORD count, DWORD secSize)
 {
 	DWORD s;
-	DWORD rootStart = s_scsi_root_dir_start_sector;
-	DWORD rootCount = s_scsi_root_dir_sector_count;
+	DWORD rootStart = s_scsi_unit[0].root_dir_start_sector;
+	DWORD rootCount = s_scsi_unit[0].root_dir_sector_count;
 	DWORD patched = s_scsi_config_orig_size + s_scsi_config_append_len;
 
 	if (s_scsi_config_append_len == 0 || rootCount == 0 || secSize < 32) {
@@ -2214,8 +2218,8 @@ static void SCSI_LogRootConfigEntry(DWORD bufAddr, DWORD startSec,
                                     DWORD count, DWORD secSize)
 {
 	DWORD s;
-	DWORD rootStart = s_scsi_root_dir_start_sector;
-	DWORD rootCount = s_scsi_root_dir_sector_count;
+	DWORD rootStart = s_scsi_unit[0].root_dir_start_sector;
+	DWORD rootCount = s_scsi_unit[0].root_dir_sector_count;
 	char line[256];
 
 	if (rootCount == 0 || secSize < 32 || count == 0) {
@@ -2287,9 +2291,9 @@ static void SCSI_LogRootConfigEntry(DWORD bufAddr, DWORD startSec,
 			         (unsigned int)firstCluster,
 			         (unsigned int)fileSize);
 			SCSI_LogText(line);
-			if (firstCluster >= 2 && s_scsi_sec_per_clus != 0) {
-				DWORD cfgSec = s_scsi_data_start_sector +
-				               ((DWORD)(firstCluster - 2) * (DWORD)s_scsi_sec_per_clus);
+			if (firstCluster >= 2 && s_scsi_unit[0].sec_per_clus != 0) {
+				DWORD cfgSec = s_scsi_unit[0].data_start_sector +
+				               ((DWORD)(firstCluster - 2) * (DWORD)s_scsi_unit[0].sec_per_clus);
 				s_scsi_config_sector = cfgSec;
 				s_scsi_config_size = fileSize;
 				SCSI_PlanConfigShellAppend(cfgSec, fileSize);
@@ -2306,8 +2310,8 @@ static void SCSI_LogRootConfigEntry(DWORD bufAddr, DWORD startSec,
 				         "SCSI_DEV CONFIG map sec=%u size=%u spc=%u dataStart=%u",
 				         (unsigned int)s_scsi_config_sector,
 				         (unsigned int)s_scsi_config_size,
-				         (unsigned int)s_scsi_sec_per_clus,
-				         (unsigned int)s_scsi_data_start_sector);
+				         (unsigned int)s_scsi_unit[0].sec_per_clus,
+				         (unsigned int)s_scsi_unit[0].data_start_sector);
 				SCSI_LogText(line);
 			}
 			return;
@@ -2920,8 +2924,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					break;
 				}
 				lba = SCSI_GetTransferLBA(cmd, d2, d4);
-				if (blockSize != 0 && s_scsi_partition_byte_offset != 0) {
-					partBaseLba = (DWORD)((unsigned long long)s_scsi_partition_byte_offset /
+				if (blockSize != 0 && s_scsi_unit[0].partition_byte_offset != 0) {
+					partBaseLba = (DWORD)((unsigned long long)s_scsi_unit[0].partition_byte_offset /
 					                     (unsigned long long)blockSize);
 				}
 				// Boot-path packed register encoding: when d1=$0640 the
@@ -3120,8 +3124,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 			break;
 		}
 		lba = SCSI_GetTransferLBA(cmd, d2, d4);
-		if (blockSize != 0 && s_scsi_partition_byte_offset != 0) {
-			partBaseLba = (DWORD)((unsigned long long)s_scsi_partition_byte_offset /
+		if (blockSize != 0 && s_scsi_unit[0].partition_byte_offset != 0) {
+			partBaseLba = (DWORD)((unsigned long long)s_scsi_unit[0].partition_byte_offset /
 			                     (unsigned long long)blockSize);
 		}
 		if (cmd == 0x22 &&
@@ -3277,8 +3281,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		if (blocks == 0) {
 			blocks = 1;
 		}
-		if (blockSize != 0 && s_scsi_partition_byte_offset != 0) {
-			partBaseLba = (DWORD)((unsigned long long)s_scsi_partition_byte_offset /
+		if (blockSize != 0 && s_scsi_unit[0].partition_byte_offset != 0) {
+			partBaseLba = (DWORD)((unsigned long long)s_scsi_unit[0].partition_byte_offset /
 			                     (unsigned long long)blockSize);
 			// Some boot paths pass partition-relative LBA for cmd=$2F.
 			// If so, lift it to absolute disk LBA before resolving.
@@ -4590,9 +4594,9 @@ static void SCSI_HandleDeviceCommandImpl(void)
 			WORD totalSec16;
 			DWORD totalSec;
 			secSize = ((WORD)bpbData[0] << 8) | (WORD)bpbData[1];
-			s_scsi_partition_byte_offset = partOffset;
-			s_scsi_sector_size = (secSize > 0) ? secSize : 1024;
-			s_scsi_dev_absolute_sectors = -1;
+			s_scsi_unit[0].partition_byte_offset = partOffset;
+			s_scsi_unit[0].sector_size = (secSize > 0) ? secSize : 1024;
+			s_scsi_unit[0].absolute_sectors = -1;
 			fatCount = bpbData[3];
 			reservedSec = ((WORD)bpbData[4] << 8) | (WORD)bpbData[5];
 			rootEnt = ((WORD)bpbData[6] << 8) | (WORD)bpbData[7];
@@ -4619,17 +4623,17 @@ static void SCSI_HandleDeviceCommandImpl(void)
 			}
 			secPerFat = bpbData[11];
 			rootDirBytes = (DWORD)rootEnt * 32U;
-			s_scsi_total_sectors = totalSec;
-			s_scsi_fat_start_sector = (DWORD)reservedSec;
-			s_scsi_fat_sectors = (DWORD)secPerFat;
-			s_scsi_fat_count = (DWORD)fatCount;
-			s_scsi_root_dir_start_sector =
+			s_scsi_unit[0].total_sectors = totalSec;
+			s_scsi_unit[0].fat_start_sector = (DWORD)reservedSec;
+			s_scsi_unit[0].fat_sectors = (DWORD)secPerFat;
+			s_scsi_unit[0].fat_count = (DWORD)fatCount;
+			s_scsi_unit[0].root_dir_start_sector =
 			    (DWORD)reservedSec + ((DWORD)fatCount * (DWORD)secPerFat);
-			s_scsi_root_dir_sector_count =
-			    (s_scsi_sector_size != 0) ? ((rootDirBytes + s_scsi_sector_size - 1) / s_scsi_sector_size) : 0;
-			s_scsi_sec_per_clus = (bpbData[2] != 0) ? bpbData[2] : 1;
-			s_scsi_data_start_sector =
-			    s_scsi_root_dir_start_sector + s_scsi_root_dir_sector_count;
+			s_scsi_unit[0].root_dir_sector_count =
+			    (s_scsi_unit[0].sector_size != 0) ? ((rootDirBytes + s_scsi_unit[0].sector_size - 1) / s_scsi_unit[0].sector_size) : 0;
+			s_scsi_unit[0].sec_per_clus = (bpbData[2] != 0) ? bpbData[2] : 1;
+			s_scsi_unit[0].data_start_sector =
+			    s_scsi_unit[0].root_dir_start_sector + s_scsi_unit[0].root_dir_sector_count;
 
 			// Use caller-provided break address as scratch/work area for BPB and
 			// pointer table. Hard-coding low memory (e.g. $00000C00) corrupts
@@ -4640,48 +4644,48 @@ static void SCSI_HandleDeviceCommandImpl(void)
 				workBase = SCSI_BPB_RAM_ADDR;
 				breakAddrOut = breakAddrIn;
 			}
-			s_scsi_bpb_ram_addr = workBase;
+			s_scsi_unit[0].bpb_ram_addr = workBase;
 			s_scsi_bpbptr_ram_addr = workBase + 0x40;
 
 			// BPB/BPBポインタ領域を初期化（未初期化値がポインタとして
 			// 解釈されると、カーネル側で異常アドレス参照が起きる）
 			for (i = 0; i < 64; i++) {
-				Memory_WriteB(s_scsi_bpb_ram_addr + i, 0x00);
+				Memory_WriteB(s_scsi_unit[0].bpb_ram_addr + i, 0x00);
 				Memory_WriteB(s_scsi_bpbptr_ram_addr + i, 0x00);
 			}
 
 			// BPBをRAMに書き込み
 			for (i = 0; i < 36; i++) {
-				Memory_WriteB(s_scsi_bpb_ram_addr + i, bpbData[i]);
+				Memory_WriteB(s_scsi_unit[0].bpb_ram_addr + i, bpbData[i]);
 			}
 
 			// hidden sectors at BPB+16
 			{
-				DWORD hiddenSec = partOffset / s_scsi_sector_size;
-				Memory_WriteB(s_scsi_bpb_ram_addr + 16, (BYTE)((hiddenSec >> 24) & 0xff));
-				Memory_WriteB(s_scsi_bpb_ram_addr + 17, (BYTE)((hiddenSec >> 16) & 0xff));
-				Memory_WriteB(s_scsi_bpb_ram_addr + 18, (BYTE)((hiddenSec >> 8) & 0xff));
-				Memory_WriteB(s_scsi_bpb_ram_addr + 19, (BYTE)(hiddenSec & 0xff));
+				DWORD hiddenSec = partOffset / s_scsi_unit[0].sector_size;
+				Memory_WriteB(s_scsi_unit[0].bpb_ram_addr + 16, (BYTE)((hiddenSec >> 24) & 0xff));
+				Memory_WriteB(s_scsi_unit[0].bpb_ram_addr + 17, (BYTE)((hiddenSec >> 16) & 0xff));
+				Memory_WriteB(s_scsi_unit[0].bpb_ram_addr + 18, (BYTE)((hiddenSec >> 8) & 0xff));
+				Memory_WriteB(s_scsi_unit[0].bpb_ram_addr + 19, (BYTE)(hiddenSec & 0xff));
 			}
 
 			// Determine whether FAT16->FAT12 conversion is needed.
 			{
 				BYTE spc = bpbData[2];
-				DWORD dataStart = s_scsi_root_dir_start_sector + s_scsi_root_dir_sector_count;
-				DWORD totalClus = (spc > 0 && s_scsi_total_sectors > dataStart) ?
-				    (s_scsi_total_sectors - dataStart) / spc : 0;
+				DWORD dataStart = s_scsi_unit[0].root_dir_start_sector + s_scsi_unit[0].root_dir_sector_count;
+				DWORD totalClus = (spc > 0 && s_scsi_unit[0].total_sectors > dataStart) ?
+				    (s_scsi_unit[0].total_sectors - dataStart) / spc : 0;
 				if (totalClus < 4085) {
-					s_scsi_need_fat16to12 = 1;
+					s_scsi_unit[0].need_fat16to12 = 1;
 				} else {
-					s_scsi_need_fat16to12 = 0;
+					s_scsi_unit[0].need_fat16to12 = 0;
 				}
 				{
 					char fl[128];
 					snprintf(fl, sizeof(fl),
 					         "SCSI_DEV FAT check: totalSec=%u totalClus=%u fat12conv=%d",
-					         (unsigned int)s_scsi_total_sectors,
+					         (unsigned int)s_scsi_unit[0].total_sectors,
 					         (unsigned int)totalClus,
-					         s_scsi_need_fat16to12);
+					         s_scsi_unit[0].need_fat16to12);
 					SCSI_LogText(fl);
 				}
 			}
@@ -4691,19 +4695,19 @@ static void SCSI_HandleDeviceCommandImpl(void)
 			// workBase+$30 に indirect cell も維持（BUILD BPB用）
 			{
 				DWORD indirectCell = workBase + 0x30;
-				Memory_WriteB(indirectCell + 0, (BYTE)((s_scsi_bpb_ram_addr >> 24) & 0xff));
-				Memory_WriteB(indirectCell + 1, (BYTE)((s_scsi_bpb_ram_addr >> 16) & 0xff));
-				Memory_WriteB(indirectCell + 2, (BYTE)((s_scsi_bpb_ram_addr >> 8) & 0xff));
-				Memory_WriteB(indirectCell + 3, (BYTE)(s_scsi_bpb_ram_addr & 0xff));
+				Memory_WriteB(indirectCell + 0, (BYTE)((s_scsi_unit[0].bpb_ram_addr >> 24) & 0xff));
+				Memory_WriteB(indirectCell + 1, (BYTE)((s_scsi_unit[0].bpb_ram_addr >> 16) & 0xff));
+				Memory_WriteB(indirectCell + 2, (BYTE)((s_scsi_unit[0].bpb_ram_addr >> 8) & 0xff));
+				Memory_WriteB(indirectCell + 3, (BYTE)(s_scsi_unit[0].bpb_ram_addr & 0xff));
 			}
 
 			// BPB ポインタ配列: 1ユニット分のBPBアドレスのみ格納
 			// Human68k INIT では unitCount 個のBPBポインタが必要。
 			// 余分なエントリはカーネルに余計なDPBを作らせ無限ループの原因になる。
-			Memory_WriteB(s_scsi_bpbptr_ram_addr + 0, (BYTE)((s_scsi_bpb_ram_addr >> 24) & 0xff));
-			Memory_WriteB(s_scsi_bpbptr_ram_addr + 1, (BYTE)((s_scsi_bpb_ram_addr >> 16) & 0xff));
-			Memory_WriteB(s_scsi_bpbptr_ram_addr + 2, (BYTE)((s_scsi_bpb_ram_addr >> 8) & 0xff));
-			Memory_WriteB(s_scsi_bpbptr_ram_addr + 3, (BYTE)(s_scsi_bpb_ram_addr & 0xff));
+			Memory_WriteB(s_scsi_bpbptr_ram_addr + 0, (BYTE)((s_scsi_unit[0].bpb_ram_addr >> 24) & 0xff));
+			Memory_WriteB(s_scsi_bpbptr_ram_addr + 1, (BYTE)((s_scsi_unit[0].bpb_ram_addr >> 16) & 0xff));
+			Memory_WriteB(s_scsi_bpbptr_ram_addr + 2, (BYTE)((s_scsi_unit[0].bpb_ram_addr >> 8) & 0xff));
+			Memory_WriteB(s_scsi_bpbptr_ram_addr + 3, (BYTE)(s_scsi_unit[0].bpb_ram_addr & 0xff));
 
 			// Reserve the scratch area we just populated via break address.
 			Memory_WriteB(reqpkt + 0x0E, (BYTE)((breakAddrOut >> 24) & 0xff));
@@ -4725,13 +4729,13 @@ static void SCSI_HandleDeviceCommandImpl(void)
 			snprintf(logLine, sizeof(logLine),
 			         "SCSI_DEV INIT ok partOff=0x%X secSize=%u hiddenSec=%u rootSec=%u rootCnt=%u brkIn=$%08X brkOut=$%08X bpb=$%08X",
 			         (unsigned int)partOffset,
-			         (unsigned int)s_scsi_sector_size,
-			         (unsigned int)(partOffset / s_scsi_sector_size),
-			         (unsigned int)s_scsi_root_dir_start_sector,
-			         (unsigned int)s_scsi_root_dir_sector_count,
+			         (unsigned int)s_scsi_unit[0].sector_size,
+			         (unsigned int)(partOffset / s_scsi_unit[0].sector_size),
+			         (unsigned int)s_scsi_unit[0].root_dir_start_sector,
+			         (unsigned int)s_scsi_unit[0].root_dir_sector_count,
 			         (unsigned int)breakAddrIn,
 			         (unsigned int)breakAddrOut,
-			         (unsigned int)s_scsi_bpb_ram_addr);
+			         (unsigned int)s_scsi_unit[0].bpb_ram_addr);
 			SCSI_LogText(logLine);
 			SCSI_LogDevicePacket(reqpkt, pktLen);
 
@@ -4834,12 +4838,12 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		// (opposite of MS-DOS convention)
 		// First call must return "unknown" (0) to force BUILD BPB,
 		// otherwise the kernel skips DPB initialization.
-		// s_scsi_media_check_count is file-scope (reset in SCSI_Init)
+		// s_scsi_unit[0].media_check_count is file-scope (reset in SCSI_Init)
 		BYTE pre03 = Memory_ReadB(reqpkt + 0x03);
 		BYTE pre0E = Memory_ReadB(reqpkt + 0x0E);
-		if (s_scsi_media_check_count < 2) {
+		if (s_scsi_unit[0].media_check_count < 2) {
 			Memory_WriteB(reqpkt + 0x0E, 0x00);  // 0 = unknown → triggers BUILD BPB
-			s_scsi_media_check_count++;
+			s_scsi_unit[0].media_check_count++;
 		} else {
 			Memory_WriteB(reqpkt + 0x0E, 0x01);  // 1 = not changed
 		}
@@ -5141,8 +5145,8 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		// BPBポインタを返す (INITで設定済)
 		// Human68k カーネルは BUILD BPB の返値も二重参照する:
 		// reqpkt+$12 → indirect cell → BPB data
-		// s_scsi_bpb_ram_addr + 0x30 に indirect cell を配置済
-		DWORD bpbAddr = s_scsi_bpb_ram_addr ? s_scsi_bpb_ram_addr : (DWORD)SCSI_BPB_RAM_ADDR;
+		// s_scsi_unit[0].bpb_ram_addr + 0x30 に indirect cell を配置済
+		DWORD bpbAddr = s_scsi_unit[0].bpb_ram_addr ? s_scsi_unit[0].bpb_ram_addr : (DWORD)SCSI_BPB_RAM_ADDR;
 		DWORD indirectCell = bpbAddr + 0x30;  // workBase + 0x30
 		// indirect cell に BPB データアドレスを再書き込み（念のため）
 		Memory_WriteB(indirectCell + 0, (BYTE)((bpbAddr >> 24) & 0xff));
@@ -5354,7 +5358,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		                 ((DWORD)Memory_ReadB(reqpkt + 0x17) << 16) |
 		                 ((DWORD)Memory_ReadB(reqpkt + 0x18) << 8) |
 		                 ((DWORD)Memory_ReadB(reqpkt + 0x19));
-		DWORD secSize = s_scsi_sector_size;
+		DWORD secSize = s_scsi_unit[0].sector_size;
 		unsigned long long byteOffset;
 		unsigned long long absByteOffset;
 		unsigned long long relByteOffset = 0;
@@ -5366,35 +5370,35 @@ static void SCSI_HandleDeviceCommandImpl(void)
 
 		absByteOffset = (unsigned long long)startSec * (unsigned long long)secSize;
 		byteOffset = absByteOffset;
-		if (secSize != 0 && s_scsi_partition_byte_offset != 0) {
-			hiddenSec = s_scsi_partition_byte_offset / secSize;
-			relByteOffset = (unsigned long long)s_scsi_partition_byte_offset + absByteOffset;
-			if (s_scsi_dev_absolute_sectors == 1) {
+		if (secSize != 0 && s_scsi_unit[0].partition_byte_offset != 0) {
+			hiddenSec = s_scsi_unit[0].partition_byte_offset / secSize;
+			relByteOffset = (unsigned long long)s_scsi_unit[0].partition_byte_offset + absByteOffset;
+			if (s_scsi_unit[0].absolute_sectors == 1) {
 				useRelative = 0;
-			} else if (s_scsi_dev_absolute_sectors == 0) {
+			} else if (s_scsi_unit[0].absolute_sectors == 0) {
 				useRelative = 1;
 			} else {
 				// Infer once from the first root-directory style access.
 				// rootSec matches BPB-relative layout, rootSec+hidden matches
 				// absolute layout.
 				if (hiddenSec != 0 &&
-				    startSec == s_scsi_root_dir_start_sector) {
+				    startSec == s_scsi_unit[0].root_dir_start_sector) {
 					useRelative = 1;
-					s_scsi_dev_absolute_sectors = 0;
+					s_scsi_unit[0].absolute_sectors = 0;
 					snprintf(logLine, sizeof(logLine),
 					         "SCSI_DEV MODE infer=relative sec=%u root=%u hidden=%u",
 					         (unsigned int)startSec,
-					         (unsigned int)s_scsi_root_dir_start_sector,
+					         (unsigned int)s_scsi_unit[0].root_dir_start_sector,
 					         (unsigned int)hiddenSec);
 					SCSI_LogText(logLine);
 				} else if (hiddenSec != 0 &&
-				           startSec == (s_scsi_root_dir_start_sector + hiddenSec)) {
+				           startSec == (s_scsi_unit[0].root_dir_start_sector + hiddenSec)) {
 					useRelative = 0;
-					s_scsi_dev_absolute_sectors = 1;
+					s_scsi_unit[0].absolute_sectors = 1;
 					snprintf(logLine, sizeof(logLine),
 					         "SCSI_DEV MODE infer=absolute sec=%u root=%u hidden=%u",
 					         (unsigned int)startSec,
-					         (unsigned int)s_scsi_root_dir_start_sector,
+					         (unsigned int)s_scsi_unit[0].root_dir_start_sector,
 					         (unsigned int)hiddenSec);
 					SCSI_LogText(logLine);
 				} else {
@@ -5415,25 +5419,25 @@ static void SCSI_HandleDeviceCommandImpl(void)
 			    (absByteOffset + byteCount <= imgSize)) {
 				byteOffset = absByteOffset;
 				useRelative = 0;
-				s_scsi_dev_absolute_sectors = 1;
+				s_scsi_unit[0].absolute_sectors = 1;
 				snprintf(logLine, sizeof(logLine),
 				         "SCSI_DEV READ fallback absolute sec=%u off=0x%llX part=0x%X",
 				         (unsigned int)startSec,
 				         absByteOffset,
-				         (unsigned int)s_scsi_partition_byte_offset);
+				         (unsigned int)s_scsi_unit[0].partition_byte_offset);
 				SCSI_LogText(logLine);
 			} else if (!useRelative &&
 			           relByteOffset != 0 &&
 			           (relByteOffset + byteCount <= imgSize)) {
 				byteOffset = relByteOffset;
 				useRelative = 1;
-				s_scsi_dev_absolute_sectors = 0;
+				s_scsi_unit[0].absolute_sectors = 0;
 				snprintf(logLine, sizeof(logLine),
 				         "SCSI_DEV READ fallback relative sec=%u off=0x%llX hidden=%u part=0x%X",
 				         (unsigned int)startSec,
 				         relByteOffset,
 				         (unsigned int)hiddenSec,
-				         (unsigned int)s_scsi_partition_byte_offset);
+				         (unsigned int)s_scsi_unit[0].partition_byte_offset);
 				SCSI_LogText(logLine);
 			} else if (absByteOffset + byteCount <= imgSize) {
 				byteOffset = absByteOffset;
@@ -5448,7 +5452,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		         byteOffset, absByteOffset, relByteOffset,
 		         useRelative ? "rel" : "abs",
 		         (unsigned int)hiddenSec,
-		         (unsigned int)s_scsi_partition_byte_offset,
+		         (unsigned int)s_scsi_unit[0].partition_byte_offset,
 		         byteCount);
 		SCSI_LogText(logLine);
 		/* verbose src dump removed for log space */
@@ -5539,19 +5543,19 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		// The disk image has 16-bit FAT entries but the kernel uses 12-bit
 		// FAT (totalClus < 4085).  Convert each 16-bit entry to a 12-bit
 		// packed entry so the kernel can follow cluster chains correctly.
-		if (s_scsi_need_fat16to12 && s_scsi_fat_start_sector > 0) {
-			DWORD fatEnd = s_scsi_fat_start_sector +
-			               s_scsi_fat_sectors * s_scsi_fat_count;
-			if (startSec >= s_scsi_fat_start_sector && startSec < fatEnd) {
+		if (s_scsi_unit[0].need_fat16to12 && s_scsi_unit[0].fat_start_sector > 0) {
+			DWORD fatEnd = s_scsi_unit[0].fat_start_sector +
+			               s_scsi_unit[0].fat_sectors * s_scsi_unit[0].fat_count;
+			if (startSec >= s_scsi_unit[0].fat_start_sector && startSec < fatEnd) {
 				// Determine which copy of FAT and offset within it
-				DWORD fatRelSec = startSec - s_scsi_fat_start_sector;
-				if (fatRelSec >= s_scsi_fat_sectors)
-					fatRelSec -= s_scsi_fat_sectors; // 2nd FAT copy
-				DWORD fat12ByteBase = fatRelSec * s_scsi_sector_size;
+				DWORD fatRelSec = startSec - s_scsi_unit[0].fat_start_sector;
+				if (fatRelSec >= s_scsi_unit[0].fat_sectors)
+					fatRelSec -= s_scsi_unit[0].fat_sectors; // 2nd FAT copy
+				DWORD fat12ByteBase = fatRelSec * s_scsi_unit[0].sector_size;
 
 				// FAT16 data location in image
-				DWORD imgFatBase = (DWORD)s_scsi_partition_byte_offset +
-				                   s_scsi_fat_start_sector * s_scsi_sector_size;
+				DWORD imgFatBase = (DWORD)s_scsi_unit[0].partition_byte_offset +
+				                   s_scsi_unit[0].fat_start_sector * s_scsi_unit[0].sector_size;
 				unsigned long long imgSize =
 				    (unsigned long long)SCSI_ImgSize(0);
 
@@ -5631,7 +5635,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		}
 
 		// Verify copy integrity: compare image bytes vs memory for entry 8 (CONFIG.SYS position)
-		if (startSec == s_scsi_root_dir_start_sector && count >= 1) {
+		if (startSec == s_scsi_unit[0].root_dir_start_sector && count >= 1) {
 			DWORD entOff = 8 * 32; // entry 8 = CONFIG.SYS
 			BYTE* vImgPtr = SCSI_ImgBuf(0);
 			if (vImgPtr != NULL && entOff + 32 <= byteCount &&
@@ -5686,7 +5690,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 
 			// Detect CONFIG.SYS sector on first encounter (fallback)
 			if (s_config_sector == 0 &&
-			    startSec != s_scsi_root_dir_start_sector) {
+			    startSec != s_scsi_unit[0].root_dir_start_sector) {
 				BYTE b0 = Memory_ReadB(bufAddr + 0);
 				BYTE b1 = Memory_ReadB(bufAddr + 1);
 				BYTE b2 = Memory_ReadB(bufAddr + 2);
@@ -5838,7 +5842,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		                 ((DWORD)Memory_ReadB(reqpkt + 0x17) << 16) |
 		                 ((DWORD)Memory_ReadB(reqpkt + 0x18) << 8) |
 		                 ((DWORD)Memory_ReadB(reqpkt + 0x19));
-		DWORD secSize = s_scsi_sector_size;
+		DWORD secSize = s_scsi_unit[0].sector_size;
 		unsigned long long byteOffset;
 		unsigned long long absByteOffset;
 		unsigned long long relByteOffset = 0;
@@ -5850,18 +5854,18 @@ static void SCSI_HandleDeviceCommandImpl(void)
 
 		absByteOffset = (unsigned long long)startSec * (unsigned long long)secSize;
 		byteOffset = absByteOffset;
-		if (secSize != 0 && s_scsi_partition_byte_offset != 0) {
-			hiddenSec = s_scsi_partition_byte_offset / secSize;
-			relByteOffset = (unsigned long long)s_scsi_partition_byte_offset + absByteOffset;
-			if (s_scsi_dev_absolute_sectors == 1) {
+		if (secSize != 0 && s_scsi_unit[0].partition_byte_offset != 0) {
+			hiddenSec = s_scsi_unit[0].partition_byte_offset / secSize;
+			relByteOffset = (unsigned long long)s_scsi_unit[0].partition_byte_offset + absByteOffset;
+			if (s_scsi_unit[0].absolute_sectors == 1) {
 				useRelative = 0;
-			} else if (s_scsi_dev_absolute_sectors == 0) {
+			} else if (s_scsi_unit[0].absolute_sectors == 0) {
 				useRelative = 1;
 			} else if (hiddenSec != 0 &&
-			           startSec == s_scsi_root_dir_start_sector) {
+			           startSec == s_scsi_unit[0].root_dir_start_sector) {
 				useRelative = 1;
 			} else if (hiddenSec != 0 &&
-			           startSec == (s_scsi_root_dir_start_sector + hiddenSec)) {
+			           startSec == (s_scsi_unit[0].root_dir_start_sector + hiddenSec)) {
 				useRelative = 0;
 			} else {
 				useRelative = 1;
@@ -5879,25 +5883,25 @@ static void SCSI_HandleDeviceCommandImpl(void)
 			    (absByteOffset + byteCount <= imgSize)) {
 				byteOffset = absByteOffset;
 				useRelative = 0;
-				s_scsi_dev_absolute_sectors = 1;
+				s_scsi_unit[0].absolute_sectors = 1;
 				snprintf(logLine, sizeof(logLine),
 				         "SCSI_DEV WRITE fallback absolute sec=%u off=0x%llX part=0x%X",
 				         (unsigned int)startSec,
 				         absByteOffset,
-				         (unsigned int)s_scsi_partition_byte_offset);
+				         (unsigned int)s_scsi_unit[0].partition_byte_offset);
 				SCSI_LogText(logLine);
 			} else if (!useRelative &&
 			           relByteOffset != 0 &&
 			           (relByteOffset + byteCount <= imgSize)) {
 				byteOffset = relByteOffset;
 				useRelative = 1;
-				s_scsi_dev_absolute_sectors = 0;
+				s_scsi_unit[0].absolute_sectors = 0;
 				snprintf(logLine, sizeof(logLine),
 				         "SCSI_DEV WRITE fallback relative sec=%u off=0x%llX hidden=%u part=0x%X",
 				         (unsigned int)startSec,
 				         relByteOffset,
 				         (unsigned int)hiddenSec,
-				         (unsigned int)s_scsi_partition_byte_offset);
+				         (unsigned int)s_scsi_unit[0].partition_byte_offset);
 				SCSI_LogText(logLine);
 			} else if (absByteOffset + byteCount <= imgSize) {
 				byteOffset = absByteOffset;
@@ -5911,7 +5915,7 @@ static void SCSI_HandleDeviceCommandImpl(void)
 		         byteOffset, absByteOffset, relByteOffset,
 		         useRelative ? "rel" : "abs",
 		         (unsigned int)hiddenSec,
-		         (unsigned int)s_scsi_partition_byte_offset,
+		         (unsigned int)s_scsi_unit[0].partition_byte_offset,
 		         byteCount);
 		SCSI_LogText(logLine);
 		{
