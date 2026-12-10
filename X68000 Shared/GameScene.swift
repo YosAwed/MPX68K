@@ -523,9 +523,15 @@ class GameScene: SKScene {
                             return
                         }
 
-                        // SASI image on HD0: ensure bus mode is SASI and clear any stale SCSI mount flag
-                        // before committing HD0.
-                        if slot == 0 && X68000_GetStorageBusMode() != 0 {
+                        // SASI image on HD0: when switching from SCSI/SCSI-U, save pending
+                        // writes first, commit HD0 while slot 0's live binding is still
+                        // intact (preserving authoritative live bytes on a same-image
+                        // reopen), and then switch the bus to SASI.
+                        let switchingFromNonSASI = (slot == 0 && X68000_GetStorageBusMode() != 0)
+                        let mountedDataTargets = switchingFromNonSASI
+                            ? DiskMountState.scsiDataTargetIDs.filter { X68000_SCSI_IsMounted(0, Int32($0)) != 0 }
+                            : []
+                        if switchingFromNonSASI {
                             guard X68000_SaveHDD() != 0 else {
                                 X68000_FreeHDDStagingBuffer(staged.buffer)
                                 finish(.failure(NSError(
@@ -535,23 +541,6 @@ class GameScene: SKScene {
                                 )))
                                 return
                             }
-                            let mountedDataTargets = DiskMountState.scsiDataTargetIDs.filter {
-                                X68000_SCSI_IsMounted(0, Int32($0)) != 0
-                            }
-                            if X68000_SCSI_IsMounted(0, 0) != 0, X68000_SCSI_Eject(0, 0) != 0 {
-                                DiskStateManager.shared.recordHDDEject(slot: 0)
-                            }
-                            GameScene.storageBusTransitionGeneration &+= 1
-                            X68000_SetStorageBusMode(0)
-                            for id in mountedDataTargets where X68000_SCSI_IsMounted(0, Int32(id)) == 0 {
-                                DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
-                            }
-                            #if os(macOS)
-                            UserDefaults.standard.set(0, forKey: "StorageBusMode")
-                            UserDefaults.standard.set(false, forKey: "SCSI0Ready")
-                            UserDefaults.standard.removeObject(forKey: "SCSI0Filename")
-                            #endif
-                            infoLog("Switched to SASI bus mode for .hdf image", category: .fileSystem)
                         }
 
                         let committed = X68000_CommitHDDImage(
@@ -571,6 +560,20 @@ class GameScene: SKScene {
                                 userInfo: [NSLocalizedDescriptionKey: "このディスクイメージは別のスロットにマウントされているか、現在の変更を保存できませんでした。"]
                             )))
                             return
+                        }
+
+                        if switchingFromNonSASI {
+                            GameScene.storageBusTransitionGeneration &+= 1
+                            X68000_SetStorageBusMode(0)
+                            for id in mountedDataTargets where X68000_SCSI_IsMounted(0, Int32(id)) == 0 {
+                                DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
+                            }
+                            #if os(macOS)
+                            UserDefaults.standard.set(0, forKey: "StorageBusMode")
+                            UserDefaults.standard.set(false, forKey: "SCSI0Ready")
+                            UserDefaults.standard.removeObject(forKey: "SCSI0Filename")
+                            #endif
+                            infoLog("Switched to SASI bus mode for .hdf image", category: .fileSystem)
                         }
 
                         DiskStateManager.shared.recordHDDMount(url, slot: slot, bookmarkData: bookmarkData)
