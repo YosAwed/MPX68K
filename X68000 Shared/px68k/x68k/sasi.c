@@ -131,8 +131,8 @@ static int SASI_IsSlotReady(int slot)
 	       s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] > 0;
 }
 
-static BYTE s_Sasi_dirty_flag[SASI_HDD_SLOTS] = {0}; // Per-slot: buffer differs from its image file
-static unsigned int s_hdd_generation[SASI_HDD_SLOTS] = {0}; // Incremented on bind/unbind/install
+static BYTE s_Sasi_dirty_flag[HDD_IMAGE_SLOTS] = {0}; // Per-slot: buffer differs from its image file
+static unsigned int s_hdd_generation[HDD_IMAGE_SLOTS] = {0}; // Incremented on bind/unbind/install
 static int s_Sasi_slot = 0;                          // Slot of the command in progress
 static unsigned int s_Sasi_cmd_generation = 0;       // Slot generation when command started
 
@@ -146,7 +146,7 @@ static DWORD SASI_GetSectorCount(int slot) {
 
 // Check if HDD has been modified since last save
 BYTE SASI_IsDirty(int slot) {
-	if (slot >= 0 && slot < SASI_HDD_SLOTS) {
+	if (slot >= 0 && slot < HDD_IMAGE_SLOTS) {
 		return s_Sasi_dirty_flag[slot];
 	}
 	return 0;
@@ -154,14 +154,14 @@ BYTE SASI_IsDirty(int slot) {
 
 // Clear dirty flag after successful save
 void SASI_ClearDirtyFlag(int slot) {
-	if (slot >= 0 && slot < SASI_HDD_SLOTS) {
+	if (slot >= 0 && slot < HDD_IMAGE_SLOTS) {
 		s_Sasi_dirty_flag[slot] = 0;
 	}
 }
 
 // Set dirty flag (called from SCSI IOCS write handler)
 void SASI_SetDirtyFlag(int slot) {
-	if (slot >= 0 && slot < SASI_HDD_SLOTS) {
+	if (slot >= 0 && slot < HDD_IMAGE_SLOTS) {
 		s_Sasi_dirty_flag[slot] = 1;
 	}
 }
@@ -169,7 +169,7 @@ void SASI_SetDirtyFlag(int slot) {
 // -----------------------------------------------------------------------
 //   HDD image write-back
 //
-//   Slot n's image (SASI, or SCSI for slot 0) lives in
+//   Slot n's image (SASI, or a SCSI target: see SCSI_TARGET_SLOT) lives in
 //   s_disk_image_buffer[HDD_BUFFER_INDEX(n)]; guest writes go to that buffer
 //   and are written back to the image file later. The buffer is bound to the
 //   file it was read from when the image is mounted, and the binding ends as
@@ -187,7 +187,7 @@ typedef struct {
 } HddBinding;
 
 static pthread_mutex_t s_hdd_save_lock = PTHREAD_MUTEX_INITIALIZER;
-static HddBinding s_hdd_bound[SASI_HDD_SLOTS];
+static HddBinding s_hdd_bound[HDD_IMAGE_SLOTS];
 
 static void SASI_HDDClearBinding(int slot)
 {
@@ -238,7 +238,7 @@ static int SASI_HDDOwningSlotLocked(int exclude_slot, const char* path, int has_
 	if ((!path || !path[0]) && !has_id) {
 		return -1;
 	}
-	for (int other = 0; other < SASI_HDD_SLOTS; other++) {
+	for (int other = 0; other < HDD_IMAGE_SLOTS; other++) {
 		if (other == exclude_slot) {
 			continue;
 		}
@@ -342,7 +342,7 @@ static void SASI_RecordBindingIdentity(HddBinding* bound, const char* path,
 int SASI_HDDBind(int slot, const char* path)
 {
 	int index = HDD_BUFFER_INDEX(slot);
-	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+	if (slot < 0 || slot >= HDD_IMAGE_SLOTS) {
 		return 0;
 	}
 	pthread_mutex_lock(&s_hdd_save_lock);
@@ -383,7 +383,7 @@ int SASI_HDDBind(int slot, const char* path)
 // The image was ejected: later writes to the buffer belong to no file.
 void SASI_HDDUnbind(int slot)
 {
-	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+	if (slot < 0 || slot >= HDD_IMAGE_SLOTS) {
 		return;
 	}
 	pthread_mutex_lock(&s_hdd_save_lock);
@@ -394,7 +394,7 @@ void SASI_HDDUnbind(int slot)
 int SASI_HDDSave(int slot)
 {
 	int result;
-	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+	if (slot < 0 || slot >= HDD_IMAGE_SLOTS) {
 		return SASI_HDD_SAVE_UNBOUND;
 	}
 	pthread_mutex_lock(&s_hdd_save_lock);
@@ -408,7 +408,7 @@ int SASI_HDDSave(int slot)
 int SASI_HDDSaveAll(void)
 {
 	int result = SASI_HDD_SAVE_CLEAN;
-	for (int slot = 0; slot < SASI_HDD_SLOTS; slot++) {
+	for (int slot = 0; slot < HDD_IMAGE_SLOTS; slot++) {
 		int slotResult = SASI_HDDSave(slot);
 		if (slotResult == SASI_HDD_SAVE_FAILED || slotResult == SASI_HDD_SAVE_UNBOUND) {
 			result = SASI_HDD_SAVE_FAILED;
@@ -445,7 +445,7 @@ int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* pa
 	int index = HDD_BUFFER_INDEX(slot);
 	int owner;
 	int saveRes;
-	if (slot < 0 || slot >= SASI_HDD_SLOTS || staged_buffer == NULL || size <= 0 || path == NULL || path[0] == '\0') {
+	if (slot < 0 || slot >= HDD_IMAGE_SLOTS || staged_buffer == NULL || size <= 0 || path == NULL || path[0] == '\0') {
 		return 0;
 	}
 	pthread_mutex_lock(&s_hdd_save_lock);
@@ -458,7 +458,7 @@ int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* pa
 	}
 	saveRes = SASI_HDDSaveLocked(slot);
 	if (saveRes == SASI_HDD_SAVE_FAILED ||
-	    (saveRes == SASI_HDD_SAVE_UNBOUND && Config.HDImage[slot][0] != '\0')) {
+	    (saveRes == SASI_HDD_SAVE_UNBOUND && slot < SASI_HDD_SLOTS && Config.HDImage[slot][0] != '\0')) {
 		printf("SASI_HDDCommitImage: unsaved HDD writes in slot %d could not be saved - commit refused\n", slot);
 		pthread_mutex_unlock(&s_hdd_save_lock);
 		return 0;
@@ -491,7 +491,7 @@ BYTE* SASI_HDDReplaceBuffer(int slot, long size)
 {
 	BYTE* buffer;
 	int index = HDD_BUFFER_INDEX(slot);
-	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+	if (slot < 0 || slot >= HDD_IMAGE_SLOTS) {
 		return NULL;
 	}
 	pthread_mutex_lock(&s_hdd_save_lock);
