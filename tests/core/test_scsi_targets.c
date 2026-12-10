@@ -225,6 +225,201 @@ static void check_id0_heuristics(const char *when)
 	      (snprintf(msg, sizeof(msg), "%s: $2F d4=2 reads ID 0 LBA 8-9", when), msg));
 }
 
+
+/* ---- the Human68k block device driver at $EA0100 ---- */
+
+/* Human68k partition layout the driver tests use: 1024-byte sectors, one
+ * reserved (boot) sector, two 1-sector FATs, a 1-sector root directory. */
+#define PSEC 1024
+#define PART_SECTORS 100
+#define FAT_SEC 1
+#define ROOT_SEC 3
+#define CONFIG_SEC 4   /* cluster 2 */
+#define PKT 0x9000
+#define DEV_BUF 0x20000
+#define BRK_IN 0x30010
+#define SHELL_LINE "SHELL=\\COMMAND.X /P\r\n"
+
+static DWORD g_part_off[8];
+
+static void put_be16(BYTE *p, WORD v) { p[0] = (BYTE)(v >> 8); p[1] = (BYTE)v; }
+static void put_be32(BYTE *p, DWORD v) { put_be16(p, (WORD)(v >> 16)); put_be16(p + 2, (WORD)v); }
+
+static void put_dirent(BYTE *e, const char *name11, WORD cluster, DWORD size)
+{
+	memcpy(e, name11, 11);
+	e[0x0B] = 0x20;
+	e[0x1A] = (BYTE)cluster;
+	e[0x1B] = (BYTE)(cluster >> 8);
+	e[0x1C] = (BYTE)size;
+	e[0x1D] = (BYTE)(size >> 8);
+	e[0x1E] = (BYTE)(size >> 16);
+	e[0x1F] = (BYTE)(size >> 24);
+}
+
+/* Mounts a Human68k-formatted disk at SCSI ID id: X68SCSI1 header, a
+ * partition table with one "Human68k" partition starting at partK KB, and
+ * that partition's boot sector, FATs, root directory and data. Data sector n
+ * starts with 'S', id, n and is filled with id. */
+static void mount_human(int id, DWORD partK, const char *config, WORD fat2, const char *name11)
+{
+	DWORD partOff = partK * 1024;
+	long size = (long)(partOff + PART_SECTORS * PSEC);
+	int slot = SCSI_TARGET_SLOT(id);
+	BYTE *img;
+	BYTE *part;
+	BYTE *fat;
+	BYTE *root;
+
+	SASI_ClearDirtyFlag(slot);
+	img = SASI_HDDReplaceBuffer(slot, size);
+	memset(img, 0, (size_t)size);
+	memcpy(img, "X68SCSI1", 8);
+	put_be16(img + 8, 512);
+	memcpy(img + 0x800, "X68K", 4);
+	memcpy(img + 0x810, "Human68k", 8);
+	put_be32(img + 0x818, partK);
+	put_be32(img + 0x81C, PART_SECTORS);
+
+	part = img + partOff;
+	part[0] = 0x60;
+	part[1] = 0x20;
+	put_be16(part + 0x12, PSEC);      /* bytes per sector */
+	part[0x14] = 1;                   /* sectors per cluster */
+	part[0x15] = 2;                   /* FATs */
+	put_be16(part + 0x16, 1);         /* reserved sectors */
+	put_be16(part + 0x18, 32);        /* root entries */
+	put_be16(part + 0x1A, PART_SECTORS);
+	part[0x1C] = 0xF7;                /* media */
+	part[0x1D] = 1;                   /* sectors per FAT */
+
+	for (int sec = 5; sec < PART_SECTORS; sec++) {
+		BYTE *b = part + sec * PSEC;
+		memset(b, id, PSEC);
+		b[0] = 'S';
+		b[1] = (BYTE)id;
+		b[2] = (BYTE)sec;
+	}
+	for (int f = 0; f < 2; f++) {
+		fat = part + (FAT_SEC + f) * PSEC;
+		put_be16(fat + 0, 0xFFF7);
+		put_be16(fat + 2, 0xFFFF);
+		put_be16(fat + 4, fat2);       /* cluster 2 (CONFIG.SYS) */
+		put_be16(fat + 6, 0xFFFF);     /* cluster 3 */
+	}
+	root = part + ROOT_SEC * PSEC;
+	put_dirent(root, "CONFIG  SYS", 2, (DWORD)strlen(config) + 1);  /* text + ^Z */
+	put_dirent(root + 32, name11, 3, 5);
+	memcpy(part + CONFIG_SEC * PSEC, config, strlen(config));
+	part[CONFIG_SEC * PSEC + strlen(config)] = 0x1A;
+
+	g_part_off[id] = partOff;
+	g_mounted[id] = 1;
+}
+
+static const BYTE *part_sector(int id, DWORD sec)
+{
+	return s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(id))] + g_part_off[id] + sec * PSEC;
+}
+
+/* Builds a request packet the way the kernel does and runs it through the
+ * driver's strategy and interrupt entries. Returns the error byte (+3). */
+static BYTE dev_request(BYTE unit, BYTE cmd, DWORD addr0E, DWORD count12, DWORD sec16)
+{
+	memset(g_ram + PKT, 0, 0x1A);
+	g_ram[PKT + 0] = 0x1A;
+	g_ram[PKT + 1] = unit;
+	g_ram[PKT + 2] = cmd;
+	put_be32(g_ram + PKT + 0x0E, addr0E);
+	put_be32(g_ram + PKT + 0x12, count12);
+	put_be32(g_ram + PKT + 0x16, sec16);
+	C68K.A[5] = PKT;
+	SCSI_Write(0xe9f802, 0x02);
+	SCSI_Write(0xe9f802, 0x01);
+	return g_ram[PKT + 3];
+}
+
+static BYTE dev_read(BYTE unit, DWORD sec)
+{
+	memset(g_ram + DEV_BUF, 0xEE, PSEC);
+	return dev_request(unit, 4, DEV_BUF, 1, sec);
+}
+
+static DWORD le32(const BYTE *p)
+{
+	return (DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24);
+}
+
+/* Fresh driver state with the driver linked behind a NUL device, as after
+ * the kernel loads. */
+static void boot_driver(void)
+{
+	SCSI_Init();
+	memset(g_ram + 0x6800, 0, 0x20);
+	put_be32(g_ram + 0x6800, 0xFFFFFFFF);
+	put_be16(g_ram + 0x6804, 0x8024);
+	memcpy(g_ram + 0x680E, "NUL     ", 8);
+	SCSI_LinkDeviceDriver();
+}
+
+/* With only ID 0 mounted the driver exposes one unit exactly as it did
+ * before it learned about IDs 1-6: same break area, BPB layout and replies. */
+static void check_block_driver_one_unit(void)
+{
+	const char *config = "FILES=30\r\nBUFFERS=10\r\n";
+	DWORD workBase = (BRK_IN + 0x1f) & ~0x1fU;
+	const BYTE *bpb;
+	DWORD i;
+	int same;
+
+	for (int id = 0; id <= 6; id++) g_mounted[id] = 0;
+	for (int slot = 0; slot < HDD_IMAGE_SLOTS; slot++) SASI_ClearDirtyFlag(slot);
+	mount_human(0, 34, config, 0xFFFF, "lower   txt");
+	boot_driver();
+
+	CHECK(dev_request(0, 0, BRK_IN, 0, 0) == 0, "INIT with ID 0 only succeeds");
+	CHECK(g_ram[PKT + 0x0D] == 1, "INIT with ID 0 only reports 1 unit");
+	CHECK(be32(PKT + 0x0E) == workBase + 0x80, "INIT reserves $80 bytes from the 32-byte aligned break");
+	CHECK(be32(PKT + 0x12) == workBase + 0x40, "INIT returns the BPB pointer array at break+$40");
+	CHECK(be32(workBase + 0x40) == workBase && be32(workBase + 0x44) == 0,
+	      "the pointer array holds the one BPB at the break, then 0");
+	bpb = part_sector(0, 0) + 0x12;
+	CHECK(memcmp(g_ram + workBase, bpb, 16) == 0 && be32(workBase + 16) == 34,
+	      "the BPB is ID 0's boot sector BPB with hidden sectors = 34 KB / 1 KB");
+	CHECK(be32(workBase + 0x30) == workBase, "the indirect cell at break+$30 points at the BPB");
+
+	CHECK(dev_request(0, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 0, "MEDIA CHECK #1 says unknown");
+	CHECK(dev_request(0, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 0, "MEDIA CHECK #2 says unknown");
+	CHECK(dev_request(0, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 1, "MEDIA CHECK #3 says not changed");
+	CHECK(dev_request(0, 2, 0, 0, 0) == 0 && be32(PKT + 0x12) == workBase + 0x30,
+	      "BUILD BPB returns the indirect cell");
+	g_ram[PKT + 0x0D] = 0;
+	CHECK(dev_request(0, 5, 0, 0, 0) == 0 && g_ram[PKT + 0x0D] == 0x42, "drive control reports a ready fixed disk ($42)");
+
+	CHECK(dev_read(0, ROOT_SEC) == 0, "READ of the root directory succeeds");
+	CHECK(memcmp(g_ram + DEV_BUF, "CONFIG  SYS", 11) == 0 &&
+	      le32(g_ram + DEV_BUF + 0x1C) == strlen(config) + 1 + strlen(SHELL_LINE),
+	      "unit 0: the root entry of CONFIG.SYS grows by the appended SHELL line");
+	CHECK(memcmp(g_ram + DEV_BUF + 32, "LOWER   TXT", 11) == 0, "unit 0: root short names are uppercased");
+	CHECK(dev_read(0, CONFIG_SEC) == 0 &&
+	      memcmp(g_ram + DEV_BUF, "FILES=30\r\nBUFFERS=10\r\n" SHELL_LINE "\x1A", strlen(config) + strlen(SHELL_LINE) + 1) == 0,
+	      "unit 0: CONFIG.SYS reads back with the default SHELL line appended");
+	CHECK(dev_read(0, FAT_SEC) == 0 &&
+	      g_ram[DEV_BUF + 3] == 0xFF && g_ram[DEV_BUF + 4] == 0xFF && g_ram[DEV_BUF + 5] == 0xFF,
+	      "unit 0: the FAT reads back packed to 12 bits");
+	CHECK(dev_read(0, 7) == 0 && memcmp(g_ram + DEV_BUF, part_sector(0, 7), PSEC) == 0,
+	      "READ sector 7 returns ID 0's partition sector 7");
+	CHECK(dev_read(1, 8) == 0 && memcmp(g_ram + DEV_BUF, part_sector(0, 8), PSEC) == 0,
+	      "with one unit the unit byte is not checked: unit 1 READ returns ID 0's sector 8");
+
+	memset(g_ram + DEV_BUF, 0x77, PSEC);
+	CHECK(dev_request(0, 8, DEV_BUF, 1, 9) == 0, "WRITE sector 9 succeeds");
+	for (i = 0, same = 1; i < PSEC; i++) same &= part_sector(0, 9)[i] == 0x77;
+	CHECK(same, "the write lands in ID 0's partition sector 9");
+	CHECK(SASI_IsDirty(0) && !SASI_IsDirty(SCSI_TARGET_SLOT(2)), "the write dirties slot 0 only");
+	SASI_ClearDirtyFlag(0);
+}
+
 int main(void)
 {
 	memset(&Config, 0, sizeof(Config));
@@ -334,6 +529,8 @@ int main(void)
 	g_bus_mode = 2;
 	CHECK(s_read(5, 1, 2) != 0 && !ram_holds_block(BUF, 2, 5), "SCSI-U: _S_READ d4=2 does not read ID 2's image");
 	g_bus_mode = 1;
+
+	check_block_driver_one_unit();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
