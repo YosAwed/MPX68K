@@ -2229,6 +2229,87 @@ static void SCSI_RestoreConfigSizeInDirBuf(BYTE* buf, DWORD startSec,
 	}
 }
 
+// Inverse of the on-the-fly FAT16->FAT12 read conversion: unpack guest
+// 12-bit FAT entries from one written sector and store them as big-endian
+// 16-bit FAT entries in the corresponding FAT copy of the image.
+static void SCSI_WriteFAT12ToFAT16Sector(const SCSI_DevUnit* u,
+                                         BYTE* imgPtr,
+                                         unsigned long long imgSize,
+                                         DWORD curSec,
+                                         DWORD secBufAddr,
+                                         DWORD secSize)
+{
+	DWORD fatOffSec = curSec - u->fat_start_sector;
+	DWORD fatCopy = fatOffSec / u->fat_sectors;
+	DWORD fatRelSec = fatOffSec % u->fat_sectors;
+	DWORD fat12ByteBase = fatRelSec * secSize;
+	DWORD fat12ByteEnd = fat12ByteBase + secSize;
+	unsigned long long imgFatCopyBase =
+	    (unsigned long long)u->partition_byte_offset +
+	    (unsigned long long)(u->fat_start_sector + fatCopy * u->fat_sectors) * secSize;
+	DWORD maxFatEntries = (u->fat_sectors * secSize) / 2;
+	DWORD firstClus = (fat12ByteBase * 2) / 3;
+	DWORD lastClus = (fat12ByteEnd * 2) / 3 + 1;
+	DWORD clus;
+
+	if (maxFatEntries == 0) {
+		return;
+	}
+	if (lastClus >= maxFatEntries) {
+		lastClus = maxFatEntries - 1;
+	}
+	for (clus = firstClus; clus <= lastClus; clus++) {
+		DWORD fat12Pos = (clus * 3) / 2;
+		int hasByte0 = (fat12Pos >= fat12ByteBase && fat12Pos < fat12ByteEnd);
+		int hasByte1 = (fat12Pos + 1 >= fat12ByteBase && fat12Pos + 1 < fat12ByteEnd);
+		unsigned long long f16off;
+		WORD existing16;
+		WORD entry12;
+		WORD entry16;
+
+		if (!hasByte0 && !hasByte1) {
+			continue;
+		}
+		f16off = imgFatCopyBase + (unsigned long long)clus * 2ULL;
+		if (f16off + 1ULL >= imgSize) {
+			break;
+		}
+
+		existing16 = ((WORD)imgPtr[f16off] << 8) | (WORD)imgPtr[f16off + 1];
+		entry12 = (existing16 >= 0xFFF0 || existing16 > 0xFFF) ? 0xFFF : existing16;
+
+		if (clus & 1) {
+			if (hasByte0) {
+				BYTE b0 = Memory_ReadB(secBufAddr + (fat12Pos - fat12ByteBase));
+				entry12 = (WORD)((entry12 & 0xFF0) | ((b0 >> 4) & 0x0F));
+			}
+			if (hasByte1) {
+				BYTE b1 = Memory_ReadB(secBufAddr + (fat12Pos + 1 - fat12ByteBase));
+				entry12 = (WORD)((entry12 & 0x00F) | ((WORD)b1 << 4));
+			}
+		} else {
+			if (hasByte0) {
+				BYTE b0 = Memory_ReadB(secBufAddr + (fat12Pos - fat12ByteBase));
+				entry12 = (WORD)((entry12 & 0xF00) | b0);
+			}
+			if (hasByte1) {
+				BYTE b1 = Memory_ReadB(secBufAddr + (fat12Pos + 1 - fat12ByteBase));
+				entry12 = (WORD)((entry12 & 0x0FF) | (((WORD)b1 & 0x0F) << 8));
+			}
+		}
+
+		if (entry12 == 0xFFF && existing16 >= 0xFFF0 && clus < 2) {
+			entry16 = existing16;
+		} else if (entry12 >= 0xFF0) {
+			entry16 = (WORD)(0xF000 | entry12);
+		} else {
+			entry16 = entry12;
+		}
+		imgPtr[f16off] = (BYTE)((entry16 >> 8) & 0xFF);
+		imgPtr[f16off + 1] = (BYTE)(entry16 & 0xFF);
+	}
+}
+
 static void SCSI_LogRootConfigEntry(DWORD bufAddr, DWORD startSec,
                                     DWORD count, DWORD secSize)
 {
@@ -2829,10 +2910,13 @@ static int SCSI_IOCSTarget(BYTE cmd, DWORD d1, DWORD d4)
 }
 
 // The target of the low-level command sequence: the one SELECT chose, or
-// ID 0 when it has been ejected since.
+// SCSI_NO_TARGET when that target is no longer present.
 static int SCSI_SelectedTarget(void)
 {
-	return SCSI_IsDataTarget(s_spc_target_id) ? (int)s_spc_target_id : 0;
+	if (s_spc_target_id == 0) {
+		return 0;
+	}
+	return SCSI_IsDataTarget(s_spc_target_id) ? (int)s_spc_target_id : SCSI_NO_TARGET;
 }
 
 // _S_READ/_S_WRITE/_S_READEXT/_S_WRITEEXT on data target id as the IOCS
@@ -2900,6 +2984,12 @@ static void SCSI_HandleIOCS(BYTE cmd)
 
 	target = SCSI_IOCSTarget(cmd, d1, d4);
 	if (target == SCSI_NO_TARGET) {
+		if (cmd == 0x01 || cmd == 0xA1 || cmd == 0xA2) {
+			s_spc_target_id = (BYTE)(d4 & 0xffU);
+			s_spc_cdb_len = 0;
+			s_spc_cmd_valid = 0;
+			s_spc_status_byte = 0x02;
+		}
 		snprintf(logLine, sizeof(logLine),
 		         "SCSI_IOCS cmd=$%02X d4=%08X -> no device at this ID",
 		         cmd, (unsigned int)d4);
@@ -3632,6 +3722,13 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		DWORD cdbAddr = a1 & 0x00FFFFFFU;
 		DWORD cdbLen = d3 & 0xFF;
 		DWORD ci;
+		if (SCSI_SelectedTarget() == SCSI_NO_TARGET) {
+			s_spc_cdb_len = 0;
+			s_spc_cmd_valid = 0;
+			s_spc_status_byte = 0x02;  // CHECK CONDITION
+			result = (DWORD)0xFFFFFFFF;
+			break;
+		}
 		if (cdbLen > 16) cdbLen = 16;
 		for (ci = 0; ci < cdbLen; ci++) {
 			s_spc_cdb[ci] = Memory_ReadB(cdbAddr + ci);
@@ -3655,7 +3752,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		result = 0;
 		s_spc_status_byte = 0x00;
 
-		if (!s_spc_cmd_valid || s_spc_cdb_len == 0) {
+		if (t == SCSI_NO_TARGET || !s_spc_cmd_valid || s_spc_cdb_len == 0) {
 			s_spc_status_byte = 0x02;  // CHECK CONDITION
 			result = (DWORD)0xFFFFFFFF;
 		} else {
@@ -3666,8 +3763,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 				            (s_spc_cdb[2] << 8) | s_spc_cdb[3];
 				DWORD blocks = s_spc_cdb[4];
 				if (blocks == 0) blocks = 256;
-				DWORD blockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : 512;
-				DWORD byteOff = lba * blockSize;
+				DWORD blockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : SCSI_GetImageBlockSize(t);
+				unsigned long long byteOff = (unsigned long long)lba * blockSize;
 				DWORD fullByteLen = blocks * blockSize;
 				DWORD copyLen = fullByteLen;
 				DWORD ri;
@@ -3688,8 +3785,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					}
 				} else
 #endif
-				if (SCSI_TargetBuf(t) &&
-				    byteOff + copyLen <= (DWORD)SCSI_TargetSize(t)) {
+				if (SCSI_TargetBuf(t) && SCSI_TargetSize(t) > 0 &&
+				    byteOff + (unsigned long long)copyLen <= (unsigned long long)SCSI_TargetSize(t)) {
 					for (ri = 0; ri < copyLen; ri++)
 						Memory_WriteB(dstAddr + ri, SCSI_TargetBuf(t)[byteOff + ri]);
 				} else {
@@ -3704,8 +3801,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 				            ((DWORD)s_spc_cdb[4] << 8) |
 				            (DWORD)s_spc_cdb[5];
 				DWORD blocks = ((DWORD)s_spc_cdb[7] << 8) | s_spc_cdb[8];
-				DWORD blockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : 512;
-				DWORD byteOff = lba * blockSize;
+				DWORD blockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : SCSI_GetImageBlockSize(t);
+				unsigned long long byteOff = (unsigned long long)lba * blockSize;
 				DWORD fullByteLen = blocks * blockSize;
 				DWORD copyLen = fullByteLen;
 				DWORD ri;
@@ -3726,8 +3823,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					}
 				} else
 #endif
-				if (SCSI_TargetBuf(t) &&
-				    byteOff + copyLen <= (DWORD)SCSI_TargetSize(t)) {
+				if (SCSI_TargetBuf(t) && SCSI_TargetSize(t) > 0 &&
+				    byteOff + (unsigned long long)copyLen <= (unsigned long long)SCSI_TargetSize(t)) {
 					for (ri = 0; ri < copyLen; ri++)
 						Memory_WriteB(dstAddr + ri, SCSI_TargetBuf(t)[byteOff + ri]);
 				} else {
@@ -3755,7 +3852,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 			}
 			case 0x25: {  // READ CAPACITY
 				DWORD totalBlocks = 0;
-				DWORD capBlockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : 512;
+				DWORD capBlockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : SCSI_GetImageBlockSize(t);
 				BYTE cap[8];
 #ifdef __APPLE__
 				if (X68000_GetStorageBusMode() == 2) {
@@ -3764,8 +3861,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					totalBlocks = lastLBA; /* already 0-based last LBA */
 				} else
 #endif
-				if (SCSI_TargetBuf(t)) {
-					totalBlocks = (DWORD)(SCSI_TargetSize(t) / 512);
+				if (SCSI_TargetBuf(t) && SCSI_TargetSize(t) > 0 && capBlockSize > 0) {
+					totalBlocks = (DWORD)((unsigned long long)SCSI_TargetSize(t) / capBlockSize);
 					if (totalBlocks > 0) totalBlocks--;
 				}
 				cap[0] = (totalBlocks >> 24) & 0xFF;
@@ -3833,12 +3930,16 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		result = 0;
 		s_spc_status_byte = 0x00;
 
-		if (s_spc_cmd_valid && s_spc_cdb_len > 0) {
+		if (t == SCSI_NO_TARGET) {
+			s_spc_status_byte = 0x02;  // CHECK CONDITION
+			result = (DWORD)0xFFFFFFFF;
+		} else if (s_spc_cmd_valid && s_spc_cdb_len > 0) {
 			BYTE scsiCmd = s_spc_cdb[0];
 			if (scsiCmd == 0x0A || scsiCmd == 0x2A) {
 				// WRITE(6) or WRITE(10)
-				DWORD lba, blocks, blockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : 512;
-				DWORD byteOff, byteLen;
+				DWORD lba, blocks, blockSize = (X68000_GetStorageBusMode() == 2) ? SCSIU_GetBlockSize() : SCSI_GetImageBlockSize(t);
+				unsigned long long byteOff;
+				DWORD byteLen;
 				if (scsiCmd == 0x0A) {
 					lba = ((s_spc_cdb[1] & 0x1F) << 16) |
 					      (s_spc_cdb[2] << 8) | s_spc_cdb[3];
@@ -3851,7 +3952,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					      (DWORD)s_spc_cdb[5];
 					blocks = ((DWORD)s_spc_cdb[7] << 8) | s_spc_cdb[8];
 				}
-				byteOff = lba * blockSize;
+				byteOff = (unsigned long long)lba * blockSize;
 				byteLen = blocks * blockSize;
 				if (xferLen < byteLen) byteLen = xferLen;
 #ifdef __APPLE__
@@ -3886,8 +3987,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					free(tmpW);
 				} else
 #endif
-				if (SCSI_TargetBuf(t) &&
-				    byteOff + byteLen <= (DWORD)SCSI_TargetSize(t)) {
+				if (SCSI_TargetBuf(t) && SCSI_TargetSize(t) > 0 &&
+				    byteOff + (unsigned long long)byteLen <= (unsigned long long)SCSI_TargetSize(t)) {
 					DWORD wi;
 					for (wi = 0; wi < byteLen; wi++)
 						SCSI_TargetBuf(t)[byteOff + wi] = Memory_ReadB(srcAddr + wi);
@@ -6072,8 +6173,26 @@ static void SCSI_HandleDeviceCommandImpl(void)
 			break;
 		}
 
-		for (i = 0; i < (DWORD)byteCount; i++) {
-			SCSI_TargetBuf(u->target)[(DWORD)byteOffset + i] = Memory_ReadB(bufAddr + i);
+		{
+			BYTE* targetBuf = SCSI_TargetBuf(u->target);
+			unsigned long long imgSize = (unsigned long long)SCSI_ImgSize(u->target);
+			DWORD fatEnd = (u->need_fat16to12 && u->fat_start_sector > 0 &&
+			                u->fat_sectors > 0 && u->fat_count > 0)
+			               ? (u->fat_start_sector + u->fat_sectors * u->fat_count)
+			               : 0;
+			DWORD s;
+			for (s = 0; s < count; s++) {
+				DWORD curSec = startSec + s;
+				DWORD secBufAddr = bufAddr + s * secSize;
+				unsigned long long secImgOff = byteOffset + (unsigned long long)s * secSize;
+				if (fatEnd > 0 && curSec >= u->fat_start_sector && curSec < fatEnd) {
+					SCSI_WriteFAT12ToFAT16Sector(u, targetBuf, imgSize, curSec, secBufAddr, secSize);
+				} else {
+					for (i = 0; i < secSize; i++) {
+						targetBuf[secImgOff + i] = Memory_ReadB(secBufAddr + i);
+					}
+				}
+			}
 		}
 		if (bootUnit) {
 			SCSI_RestoreConfigSizeInDirBuf(SCSI_TargetBuf(u->target) + (DWORD)byteOffset,
