@@ -50,6 +50,7 @@ extern int realdisp_w, realdisp_h;
 
 int WinX68k_Reset(void);
 int X68000_GetStorageBusMode(void);
+int X68000_SCSI_IsMounted(int host, int id);
 int X68000_SCSIU_Connect(void);
 void X68000_SCSIU_Disconnect(void);
 int X68000_SCSIU_IsConnected(void);

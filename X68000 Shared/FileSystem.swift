@@ -47,6 +47,30 @@ public struct DiskMountState: Codable {
         return (0..<usableHDDSlots).contains { X68000_IsHDDReady($0) != 0 }
     }
 
+    /// SCSI IDs 1-6: data disks next to the SCSI ID 0 boot disk (HD0).
+    static let scsiDataTargetIDs = 1...6
+
+    /// The HDD state slot of a SCSI ID: 0 for ID 0 (HD0), 16-21 for IDs 1-6,
+    /// after the 16 SASI slots, as in the core.
+    static func hddSlot(scsiID: Int) -> Int {
+        return scsiID == 0 ? 0 : 15 + scsiID
+    }
+
+    /// The SCSI data disk (ID 1-6) an HDD state slot holds, if any.
+    static func scsiDataTargetID(hddSlot slot: Int) -> Int? {
+        let id = slot - 15
+        return scsiDataTargetIDs.contains(id) ? id : nil
+    }
+
+    /// Image path of SCSI ID id, nil when nothing is mounted there.
+    static func scsiImagePath(id: Int) -> String? {
+        guard X68000_SCSI_IsMounted(0, Int32(id)) != 0,
+              let path = X68000_SCSI_GetImagePath(0, Int32(id)) else {
+            return nil
+        }
+        return String(cString: path)
+    }
+
     /// The HD0 state: the only HDD that can be a SCSI image.
     var hddState: HDDState? { hddStates.first { $0.slot == 0 } }
 
@@ -61,7 +85,7 @@ public struct DiskMountState: Codable {
     }
 
     public struct HDDState: Codable {
-        let slot: Int  // 0-15, ID * 2 + unit
+        let slot: Int  // 0-15: SASI ID * 2 + unit; 16-21: SCSI IDs 1-6
         let filePath: String
         let fileName: String
         let fileSize: Int64
@@ -435,13 +459,19 @@ public class DiskStateManager {
         }
         
         // HDD状態の取得
-        var hddStates: [DiskMountState.HDDState] = []
+        var mountedHDDPaths: [(slot: Int, path: String)] = []
         for slot in 0..<DiskMountState.usableHDDSlots {
-            guard X68000_IsHDDReady(slot) != 0,
-                  let filename = X68000_GetHDDFilename(slot) else {
-                continue
+            if X68000_IsHDDReady(slot) != 0, let filename = X68000_GetHDDFilename(slot) {
+                mountedHDDPaths.append((slot, String(cString: filename)))
             }
-            let path = String(cString: filename)
+        }
+        for id in DiskMountState.scsiDataTargetIDs {
+            if let path = DiskMountState.scsiImagePath(id: id) {
+                mountedHDDPaths.append((DiskMountState.hddSlot(scsiID: id), path))
+            }
+        }
+        var hddStates: [DiskMountState.HDDState] = []
+        for (slot, path) in mountedHDDPaths {
             let url = URL(fileURLWithPath: path)
 
             if let attributes = try? FileManager.default.attributesOfItem(atPath: path),
@@ -494,7 +524,7 @@ public class DiskStateManager {
         
         // HDD状態の復元。HD0を先に戻す: 拡張子でバスモードが決まるため。
         for hddState in restorableHDDStates(state) {
-            if hddState.slot != 0 && X68000_GetStorageBusMode() != 0 {
+            if !busAcceptsRestore(hddState) {
                 continue
             }
             totalCount += 1
@@ -553,9 +583,7 @@ public class DiskStateManager {
                 var finalSuccessCount = fddSuccessCount
                 var finalTotalCount = totalCount
                 for (hddState, preparedRestore) in prepared {
-                    // Only HD0 can switch the bus mode (an .hds image is SCSI);
-                    // HD1-HD14 exist only on the SASI bus.
-                    if hddState.slot != 0 && X68000_GetStorageBusMode() != 0 {
+                    if !self.busAcceptsRestore(hddState) {
                         preparedRestore?.securityScopedURL?.stopAccessingSecurityScopedResource()
                         continue
                     }
@@ -574,8 +602,24 @@ public class DiskStateManager {
 
     private func restorableHDDStates(_ state: DiskMountState) -> [DiskMountState.HDDState] {
         return state.hddStates
-            .filter { $0.slot >= 0 && $0.slot < DiskMountState.usableHDDSlots }
+            .filter {
+                ($0.slot >= 0 && $0.slot < DiskMountState.usableHDDSlots) ||
+                DiskMountState.scsiDataTargetID(hddSlot: $0.slot) != nil
+            }
             .sorted { $0.slot < $1.slot }
+    }
+
+    /// Only HD0 can switch the bus mode (an .hds image is SCSI), so it is
+    /// restored first. HD1-HD14 exist only on the SASI bus and SCSI IDs 1-6
+    /// only on the SCSI image bus.
+    private func busAcceptsRestore(_ hddState: DiskMountState.HDDState) -> Bool {
+        if hddState.slot == 0 {
+            return true
+        }
+        if DiskMountState.scsiDataTargetID(hddSlot: hddState.slot) != nil {
+            return X68000_GetStorageBusMode() == 1
+        }
+        return X68000_GetStorageBusMode() == 0
     }
     
     // FDD状態の復元
@@ -686,6 +730,25 @@ public class DiskStateManager {
         }
 
         let extname = URL(fileURLWithPath: prepared.filePath).pathExtension.lowercased()
+
+        if let id = DiskMountState.scsiDataTargetID(hddSlot: hddState.slot) {
+            guard let p = X68000_SCSI_GetImageBufferPointer(Int32(id), Int(prepared.fileSize)) else {
+                errorLog("Failed to get SCSI ID \(id) buffer pointer for restore", category: .fileSystem)
+                return false
+            }
+            do {
+                try X68Security.streamFileContents(prepared.fileURL, to: p, expectedSize: prepared.fileSize)
+            } catch {
+                errorLog("Failed to stream SCSI ID \(id) file for restore: \(error)", category: .fileSystem)
+                return false
+            }
+            guard X68000_SCSI_Mount(0, Int32(id), prepared.filePath, 0) != 0 else {
+                warningLog("Failed to restore SCSI ID \(id): \(prepared.fileName)", category: .fileSystem)
+                return false
+            }
+            infoLog("Restored SCSI ID \(id): \(prepared.fileName) (\(prepared.fileSize) bytes)", category: .fileSystem)
+            return true
+        }
 
         guard let staged = X68000_AllocHDDStagingBuffer(Int(prepared.fileSize)) else {
             errorLog("Failed to allocate HDD staging buffer for restore", category: .fileSystem)
@@ -1069,6 +1132,11 @@ class FileSystem {
                 mountedFiles.insert(String(cString: filename))
             }
         }
+        for id in DiskMountState.scsiDataTargetIDs {
+            if let path = DiskMountState.scsiImagePath(id: id) {
+                mountedFiles.insert(path)
+            }
+        }
         
         return mountedFiles
     }
@@ -1310,6 +1378,11 @@ class FileSystem {
             infoLog("HDD\(slot) mounted, ejecting...", category: .fileSystem)
             X68000_EjectHDD(slot)
             DiskStateManager.shared.recordHDDEject(slot: slot)
+        }
+        for id in DiskMountState.scsiDataTargetIDs where X68000_SCSI_IsMounted(0, Int32(id)) != 0 {
+            infoLog("SCSI ID \(id) mounted, ejecting...", category: .fileSystem)
+            _ = X68000_SCSI_Eject(0, Int32(id))
+            DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
         }
         
         // Save current state after clearing all disks

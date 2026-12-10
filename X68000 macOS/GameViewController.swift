@@ -917,7 +917,7 @@ class GameViewController: NSViewController {
     /// NSOpenPanel directly from an AppDelegate (NSObject without a window
     /// context) can hang the remote view service on macOS. The FDD open
     /// panel uses this same pattern and works reliably.
-    func presentSCSIOpenPanel(initialDirectoryURL: URL?, completion: @escaping (URL?) -> Void) {
+    func presentSCSIOpenPanel(initialDirectoryURL: URL?, scsiID: Int = 0, completion: @escaping (URL?) -> Void) {
         // v12: copy the EXACT pattern the FDD picker uses (which works).
         // No scene pause, no drain, no skView pause, no sheet modal — just
         // allocate NSOpenPanel, configure, and call .begin{} with the
@@ -930,7 +930,7 @@ class GameViewController: NSViewController {
         appDelegate?.appendSCSILogPublic("GVC_SCSI v12 before_alloc")
         let openPanel = NSOpenPanel()
         appDelegate?.appendSCSILogPublic("GVC_SCSI v12 after_alloc")
-        openPanel.title = "Open SCSI (ID 0) Image"
+        openPanel.title = "Open SCSI (ID \(scsiID)) Image"
         if #available(macOS 11.0, *) {
             var types: [UTType] = []
             if let hds = UTType(filenameExtension: "hds") { types.append(hds) }

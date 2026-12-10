@@ -18,6 +18,9 @@ static int s_boot_device_override = -1;	// next read of $ED0018; -1 = SRAM[]
 #define SRAM_BOOT_DEVICE_ADDR 0x18
 
 // $ED006F: 'V' = SCSI 設定有効, $ED0070: bit0-2 本体SCSI ID / bit3 外付けSCSI
+// ROM boot address the IPL ROM's _BOOTINF reports after a ROM boot.
+#define SRAM_ROM_BOOT_ADDR   0x0c
+#define SCSI_SYNTH_ROM_BOOT_ADDRESS 0x00ea0020UL
 #define SRAM_SCSI_VALID_ADDR 0x6f
 #define SRAM_SCSI_CONF_ADDR  0x70
 #define SRAM_SCSI_VALID_MARK 0x56
@@ -114,6 +117,9 @@ static BYTE SRAM_ApplyOverlays(DWORD adr, BYTE val)
 	}
 	if ((adr ^ 1) == SRAM_SCSI_VALID_ADDR) {
 		return SRAM_SCSI_VALID_MARK;
+	}
+	if ((adr ^ 1) >= SRAM_ROM_BOOT_ADDR && (adr ^ 1) < SRAM_ROM_BOOT_ADDR + 4) {
+		return (BYTE)(SCSI_SYNTH_ROM_BOOT_ADDRESS >> (8 * (3 - ((adr ^ 1) - SRAM_ROM_BOOT_ADDR))));
 	}
 	if ((adr ^ 1) == SRAM_SCSI_CONF_ADDR) {
 		// Keep a user-configured SCSI ID (SWITCH.X), only force bit3.
