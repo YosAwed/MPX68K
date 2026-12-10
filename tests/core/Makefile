@@ -94,11 +94,11 @@ test_c68k_buserr:
 	$(CC) $(CFLAGS) -w -DC68K_NO_JUMP_TABLE -DHAVE_C68K -o $@ test_c68k_buserr.c \
 		"$(PX68K)/m68000/c68k/c68k.c" "$(PX68K)/m68000/c68k/c68kexec.c"
 
-# The real memory map (mem_wrap.c) on the 68000 core, every device but the
-# sprite controller stubbed.
+# The real memory map (mem_wrap.c) and DMAC (dmac.c) on the 68000 core, every
+# other device but the sprite controller stubbed.
 test_sprite_decode:
 	$(CC) $(CFLAGS) -w -DC68K_NO_JUMP_TABLE -DHAVE_C68K -I "$(PX68K)/fmgen" -o $@ test_sprite_decode.c \
-		"$(PX68K)/x68k/mem_wrap.c" "$(PX68K)/x68k/crtc_timing.c" \
+		"$(PX68K)/x68k/mem_wrap.c" "$(PX68K)/x68k/dmac.c" "$(PX68K)/x68k/crtc_timing.c" \
 		"$(PX68K)/m68000/c68k/c68k.c" "$(PX68K)/m68000/c68k/c68kexec.c"
 
 test_c68k_ops:
