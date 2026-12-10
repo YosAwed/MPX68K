@@ -155,9 +155,10 @@ Normal disk swaps after startup do not trigger this reset.
 - **FLOPPY Ukun → Test Connection**: Check that the unit's two USB serial ports can be opened and identified
 
 #### HDD Menu
-- **Open Hard Disk…** / **Eject Hard Disk**: Mount or eject an HDD image
-- **Create Empty HDD…**: Generate a new empty `.hdf` image (format later with `FORMAT.X` under Human68k)
-- **Save HDD** (⇧⌘S): Persist the current HDD state
+- **Open Hard Disk…** / **Eject Hard Disk**: Mount or eject an HDD image on HD0 (also used by drag-and-drop)
+- **SASI Drives → HD0–HD14 → Open… / Eject**: Mount or eject independent SASI images per slot (`slot = ID × 2 + unit`; enabled on the SASI bus only). Human68k requires raising the SASI HD count in SRAM (`$ED005A`, e.g. via `SWITCH.X`) to access HD1–HD14
+- **Create Empty HDD…**: Generate a new empty `.hdf` image on HD0 (format later with `FORMAT.X` under Human68k)
+- **Save HDD** (⇧⌘S): Flush pending writes across all mounted HDD slots back to their image files
 - **Storage Bus Mode → SASI / SCSI / SCSI-U**: Switch the hard disk bus at runtime
 - **SCSI Devices → Open SCSI (ID 0)… / Eject SCSI (ID 0)**: Manage the external SCSI device
 - **SCSI Devices → Create Empty SCSI HDD…**: Create a blank `.hds` image (100 MB – 1 GB), mount it as SCSI ID 0 and reset. A blank image boots from floppy so you can run `FORMAT.X` on it
@@ -353,10 +354,10 @@ The socket server is compiled into `X68000 Shared/px68k/x11/winx68k.cpp`, which 
 Hard disk images provide faster access and larger storage capacity compared to floppy disks:
 You can make HDD image using this application, but it requires initialization by using FORMAT.X running by Human68k on the emulator.
 
-1. **Loading HDD Images**: Use **HDD → Open Hard Disk...** menu or drag `.hdf` / `.hds` files (SCSI images can also be opened from **HDD → SCSI Devices → Open SCSI (ID 0)…**)
+1. **Loading HDD Images**: Use **HDD → Open Hard Disk...** or drag `.hdf` / `.hds` files to mount on HD0. On the SASI bus, use **HDD → SASI Drives** to mount separate images on HD0–HD14 (set the SASI HD count in `SWITCH.X` so Human68k recognizes additional drives). SCSI images can also be opened from **HDD → SCSI Devices → Open SCSI (ID 0)…**
 2. **Performance**: HDDs offer significantly faster loading times for large applications
 3. **Capacity**: Support for larger disk images suitable for complex software suites
-4. **Persistence**: Use **HDD → Save HDD** (⇧⌘S) to flush the in-memory HDD image back to disk
+4. **Persistence**: Use **HDD → Save HDD** (⇧⌘S) to flush pending writes for all mounted HDD slots back to disk
 
 #### Boot Order Behavior
 Unlike many emulators, MPX68K reproduces the authentic X68000 boot sequence, which is **not** simply "FDD always wins." The boot device is selected by the SRAM byte `$ED0018` — the same byte that `SWITCH.X` writes on real hardware — and MPX68K preserves whatever value you last saved. The concrete rules are:

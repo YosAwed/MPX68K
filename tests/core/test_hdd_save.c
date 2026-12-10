@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "common.h"
@@ -17,8 +18,8 @@
 Win68Conf Config;
 BYTE IOC_IntStat;
 BYTE IOC_IntVect;
-BYTE *s_disk_image_buffer[5];
-long s_disk_image_buffer_size[5];
+BYTE *s_disk_image_buffer[DISK_IMAGE_BUFFER_COUNT];
+long s_disk_image_buffer_size[DISK_IMAGE_BUFFER_COUNT];
 
 void IRQH_IRQCallBack(BYTE irq) { (void)irq; }
 void IRQH_Int(BYTE irq, void *handler) { (void)irq; (void)handler; }
@@ -85,11 +86,11 @@ static int file_is(const char *path, BYTE fill)
 static void mount(const char *path)
 {
 	long size = file_size(path);
-	BYTE *buf = SASI_HDDReplaceBuffer(size);
+	BYTE *buf = SASI_HDDReplaceBuffer(0, size);
 	FILE *fp = fopen(path, "rb");
 	if (fread(buf, 1, (size_t)size, fp) != (size_t)size) printf("short read\n");
 	fclose(fp);
-	SASI_HDDBind(path);
+	SASI_HDDBind(0, path);
 }
 
 static void guest_write(BYTE value)
@@ -108,12 +109,12 @@ int main(void)
 
 	/* Nothing written by the guest: nothing is saved. */
 	mount(a);
-	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_CLEAN, "unchanged image is not saved");
+	CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_CLEAN, "unchanged image is not saved");
 	CHECK(file_is(a, 0xAA), "unchanged image file untouched");
 
 	/* Guest writes are saved in place to the file the image came from. */
 	guest_write(0x11);
-	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_OK, "written image is saved");
+	CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_OK, "written image is saved");
 	CHECK(file_is(a, 0x11) && file_size(a) == IMG_SIZE, "saved in place, same size");
 	CHECK(!SASI_IsDirty(0), "save clears the dirty flag");
 
@@ -125,37 +126,37 @@ int main(void)
 	/* Loading the next image saves the old one's writes to the old file
 	 * first; the half-read new buffer belongs to no file until mounted. */
 	{
-		BYTE *buf = SASI_HDDReplaceBuffer(IMG_SIZE);
+		BYTE *buf = SASI_HDDReplaceBuffer(0, IMG_SIZE);
 		CHECK(file_is(a, 0x22), "replacing the buffer saves pending writes to the old file");
 		memset(buf, 0xBB, IMG_SIZE / 2);           /* partly read */
 		memset(buf + IMG_SIZE / 2, 0x00, IMG_SIZE / 2);
 		SASI_SetDirtyFlag(0);                       /* a guest write meanwhile */
-		CHECK(SASI_HDDSave() == SASI_HDD_SAVE_UNBOUND, "buffer being loaded is not saved");
+		CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_UNBOUND, "buffer being loaded is not saved");
 		CHECK(file_is(a, 0x22), "old file not overwritten with the next image");
-		SASI_HDDBind(b);
+		SASI_HDDBind(0, b);
 	}
 	CHECK(!SASI_IsDirty(0), "a new buffer starts clean");
 
 	/* Ejected: the buffer belongs to no file any more. */
 	mount(b);
-	SASI_HDDUnbind();
+	SASI_HDDUnbind(0);
 	guest_write(0x33);
-	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_UNBOUND, "ejected image is not saved");
+	CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_UNBOUND, "ejected image is not saved");
 	CHECK(file_is(b, 0xBB), "ejected image file untouched");
 
 	/* A file of another size is not this image: refuse, keep the writes. */
 	mount(a);
-	SASI_HDDBind(c);              /* bound to a file of the wrong size */
+	SASI_HDDBind(0, c);              /* bound to a file of the wrong size */
 	guest_write(0x44);
-	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_FAILED, "size mismatch is refused");
+	CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_FAILED, "size mismatch is refused");
 	CHECK(file_is(c, 0xCC) && file_size(c) == IMG_SIZE * 2, "mismatched file untouched");
 	CHECK(SASI_IsDirty(0), "refused save keeps the writes pending");
 
 	/* A missing file is not created. */
 	strcpy(gone, a);
 	strcat(gone, ".gone");
-	SASI_HDDBind(gone);
-	CHECK(SASI_HDDSave() == SASI_HDD_SAVE_FAILED, "missing file is refused");
+	SASI_HDDBind(0, gone);
+	CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_FAILED, "missing file is refused");
 	CHECK(access(gone, F_OK) != 0, "missing file is not created");
 
 	/* Loading another image while those writes cannot be saved is refused:
@@ -163,19 +164,63 @@ int main(void)
 	{
 		BYTE *before = s_disk_image_buffer[4];
 		long before_size = s_disk_image_buffer_size[4];
-		CHECK(SASI_HDDReplaceBuffer(IMG_SIZE) == NULL, "replace refused when pending writes cannot be saved");
+		CHECK(SASI_HDDReplaceBuffer(0, IMG_SIZE) == NULL, "replace refused when pending writes cannot be saved");
 		CHECK(s_disk_image_buffer[4] == before && s_disk_image_buffer_size[4] == before_size,
 		      "refused replace keeps the old buffer");
 		CHECK(before[0] == 0x44 && SASI_IsDirty(0), "refused replace keeps the writes pending");
-		CHECK(SASI_HDDSave() == SASI_HDD_SAVE_FAILED, "refused replace keeps the binding");
+		CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_FAILED, "refused replace keeps the binding");
 	}
 
 	/* Ejecting gives the writes up; the next load goes ahead. */
-	SASI_HDDUnbind();
-	CHECK(SASI_HDDReplaceBuffer(IMG_SIZE) != NULL, "replace goes ahead after eject");
+	SASI_HDDUnbind(0);
+	CHECK(SASI_HDDReplaceBuffer(0, IMG_SIZE) != NULL, "replace goes ahead after eject");
 	CHECK(!SASI_IsDirty(0), "replaced buffer starts clean");
 
-	SASI_HDDUnbind();
+	/* Reopening the same image after an intervening save (so commit sees CLEAN)
+	 * must keep the authoritative live buffer instead of installing stale staged bytes. */
+	{
+		struct stat st;
+		BYTE *stale_staged;
+		mount(a);
+		CHECK(stat(a, &st) == 0, "stat image a succeeds");
+		stale_staged = SASI_HDDAllocStagingBuffer(IMG_SIZE);
+		CHECK(stale_staged != NULL, "alloc stale staging buffer succeeds");
+		memset(stale_staged, 0x22, IMG_SIZE);  /* snapshot before guest write */
+		guest_write(0x99);                     /* guest writes after staging */
+		CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_OK, "intervening save flushes guest write");
+		CHECK(!SASI_IsDirty(0), "slot is clean after intervening save");
+		CHECK(SASI_HDDCommitImage(0, stale_staged, IMG_SIZE, a, 1,
+		                          (unsigned long long)st.st_dev, (unsigned long long)st.st_ino) == 1,
+		      "same-image commit after intervening save succeeds");
+		CHECK(s_disk_image_buffer[4][0] == 0x99,
+		      "live buffer keeps freshly saved byte 0x99 instead of stale staged 0x22");
+
+		/* Replacing path a externally with a same-sized file having a new inode while
+		 * clean must install the new staged bytes instead of retaining the old buffer. */
+		{
+			char tmp_replace[256];
+			struct stat st_new;
+			BYTE *new_staged;
+			make_file(tmp_replace, 0x77, IMG_SIZE);
+			CHECK(rename(tmp_replace, a) == 0, "replace image a with a new inode");
+			CHECK(stat(a, &st_new) == 0 && st_new.st_ino != st.st_ino,
+			      "replaced image a has a distinct inode");
+			new_staged = SASI_HDDAllocStagingBuffer(IMG_SIZE);
+			CHECK(new_staged != NULL, "alloc replacement staging buffer succeeds");
+			memset(new_staged, 0x77, IMG_SIZE);
+			CHECK(SASI_HDDCommitImage(0, new_staged, IMG_SIZE, a, 1,
+			                          (unsigned long long)st_new.st_dev,
+			                          (unsigned long long)st_new.st_ino) == 1,
+			      "commit of externally replaced inode succeeds");
+			CHECK(s_disk_image_buffer[4][0] == 0x77,
+			      "live buffer installs new inode bytes 0x77 instead of retaining old 0x99");
+			guest_write(0x88);
+			CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_OK && file_is(a, 0x88),
+			      "saving after new-inode commit writes to the new inode");
+		}
+	}
+
+	SASI_HDDUnbind(0);
 	unlink(a);
 	unlink(b);
 	unlink(c);
