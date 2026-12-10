@@ -1156,6 +1156,19 @@ SCSIU_ReadCapacity(DWORD* outLastLBA, DWORD* outBlockSize)
 	return 1;
 }
 
+#else /* !__APPLE__ */
+
+static void
+SCSIU_ResetBootCache(void)
+{
+}
+
+static DWORD
+SCSIU_GetBlockSize(void)
+{
+	return 512;
+}
+
 #endif /* __APPLE__ */
 
 /* ---------------------------------------------------------------------------------------
