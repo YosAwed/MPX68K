@@ -39,6 +39,10 @@ void SASI_HDDUnbind(int slot);
 int SASI_HDDSave(int slot);
 int SASI_HDDSaveAll(void);
 BYTE* SASI_HDDReplaceBuffer(int slot, long size);
+BYTE* SASI_HDDAllocStagingBuffer(long size);
+void SASI_HDDFreeStagingBuffer(BYTE* buffer);
+int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* path,
+                        int has_identity, unsigned long long dev, unsigned long long ino);
 
 extern char SASI_Name[16][MAX_PATH];
 

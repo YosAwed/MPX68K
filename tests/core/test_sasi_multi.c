@@ -292,6 +292,75 @@ int main(void)
 		if (fp2) fclose(fp2);
 	}
 
+	/* SASI_HDDSaveAll treats a dirty unbound slot as failure until cleared. */
+	unmount_all();
+	mount(1, 0xD1, IMG_SIZE);
+	write_sector(0, 1, 0, 0x7E);
+	SASI_HDDUnbind(1);
+	CHECK(SASI_HDDSave(1) == SASI_HDD_SAVE_UNBOUND, "dirty unbound slot returns UNBOUND");
+	CHECK(SASI_HDDSaveAll() == SASI_HDD_SAVE_FAILED, "SASI_HDDSaveAll fails when a dirty slot has no binding");
+	SASI_ClearDirtyFlag(1);
+	CHECK(SASI_HDDSaveAll() == SASI_HDD_SAVE_CLEAN, "clearing dirty flag on discard restores clean SaveAll");
+
+	/* Atomic staged commit refuses duplicates without disturbing the live slot. */
+	unmount_all();
+	mount(0, 0xA0, IMG_SIZE);
+	mount(1, 0xA1, IMG_SIZE);
+	{
+		BYTE *live1 = s_disk_image_buffer[HDD_BUFFER_INDEX(1)];
+		BYTE *staged = SASI_HDDAllocStagingBuffer(IMG_SIZE);
+		memset(staged, 0xCC, IMG_SIZE);
+		CHECK(SASI_HDDCommitImage(1, staged, IMG_SIZE, g_paths[0], 0, 0, 0) == 0,
+		      "staged commit refuses file already owned by slot 0");
+		CHECK(s_disk_image_buffer[HDD_BUFFER_INDEX(1)] == live1 && live1[0] == 0xA1,
+		      "refused staged commit leaves live slot 1 buffer intact");
+		SASI_HDDFreeStagingBuffer(staged);
+	}
+
+	/* Replacing a bound path with a hard link to another slot's file is refused on save. */
+	unmount_all();
+	mount(0, 0x60, IMG_SIZE);
+	mount(2, 0x62, IMG_SIZE);
+	write_sector(0, 0, 0, 0x99);
+	unlink(g_paths[0]);
+	CHECK(link(g_paths[2], g_paths[0]) == 0, "replace slot 0 path with hard link to slot 2 file");
+	CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_FAILED, "save refuses when bound path inode changed");
+	CHECK(SASI_IsDirty(0), "refused inode-mismatch save keeps slot 0 dirty");
+	CHECK(file_is(g_paths[2], 0x62), "slot 2 file untouched after inode-mismatch save refusal");
+
+	/* Ejecting and remounting a slot mid-WRITE must not write into the replacement image. */
+	unmount_all();
+	mount(0, 0x50, IMG_SIZE);
+	mount(1, 0x51, IMG_SIZE);
+	{
+		char replacement[64];
+		BYTE *staged;
+		CHECK(command(0, 1, 0x0a, 0, 1) == 3, "WRITE(6) on HD1 enters data phase");
+		for (int i = 0; i < SECTOR / 2; i++) {
+			SASI_Write(DATA_PORT, 0xEE);
+		}
+		/* Simulate eject + mount of a different image in slot 1 mid-transfer. */
+		make_file(replacement, 0x59, IMG_SIZE);
+		Config.HDImage[1][0] = '\0';
+		SASI_HDDUnbind(1);
+		SASI_ClearDirtyFlag(1);
+		staged = SASI_HDDAllocStagingBuffer(IMG_SIZE);
+		memset(staged, 0x59, IMG_SIZE);
+		CHECK(SASI_HDDCommitImage(1, staged, IMG_SIZE, replacement, 0, 0, 0) == 1,
+		      "remount replacement image into HD1 mid-WRITE");
+		strcpy(Config.HDImage[1], replacement);
+		for (int i = SECTOR / 2; i < SECTOR; i++) {
+			SASI_Write(DATA_PORT, 0xEE);
+		}
+		CHECK(SASI_Phase == 4 && SASI_Read(DATA_PORT) == 0x02,
+		      "in-flight WRITE after HD1 remount ends with check condition");
+		CHECK(!SASI_IsDirty(1), "replacement HD1 is not dirtied by stale WRITE");
+		CHECK(s_disk_image_buffer[HDD_BUFFER_INDEX(1)][0] == 0x59,
+		      "replacement HD1 buffer is untouched by stale WRITE");
+		SASI_HDDUnbind(1);
+		unlink(replacement);
+	}
+
 	/* Out-of-range slots are refused. */
 	CHECK(SASI_HDDReplaceBuffer(SASI_HDD_SLOTS, IMG_SIZE) == NULL, "slot 16 is out of range");
 	CHECK(SASI_HDDReplaceBuffer(-1, IMG_SIZE) == NULL, "slot -1 is out of range");
