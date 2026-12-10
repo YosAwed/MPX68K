@@ -420,6 +420,92 @@ static void check_block_driver_one_unit(void)
 	SASI_ClearDirtyFlag(0);
 }
 
+/* Data disks at IDs 1-6 become units 1.. in ID order, each exposing its first
+ * Human68k partition; unit 0 stays ID 0's boot partition with its workarounds. */
+static void check_block_driver_two_units(void)
+{
+	const char *config0 = "FILES=30\r\nBUFFERS=10\r\n";
+	const char *config2 = "FILES=30\r\nREM x\r\n";
+	DWORD workBase = (BRK_IN + 0x1f) & ~0x1fU;
+	DWORD bpb1;
+	BYTE id2_config[PSEC];
+	DWORD i;
+	int same;
+
+	for (int id = 0; id <= 6; id++) g_mounted[id] = 0;
+	for (int slot = 0; slot < HDD_IMAGE_SLOTS; slot++) SASI_ClearDirtyFlag(slot);
+	mount_human(0, 34, config0, 0xFFFF, "lower   txt");
+	mount_human(2, 48, config2, 0x0003, "readme  txt");
+	memset(SASI_HDDReplaceBuffer(SCSI_TARGET_SLOT(4), 0x20000), 0, 0x20000);  /* unformatted */
+	g_mounted[4] = 1;
+	memcpy(id2_config, part_sector(2, CONFIG_SEC), PSEC);
+	boot_driver();
+
+	CHECK(dev_request(0, 0, BRK_IN, 0, 0) == 0, "INIT with IDs 0, 2 and blank 4 succeeds");
+	CHECK(g_ram[PKT + 0x0D] == 2, "INIT reports 2 units: ID 0 and ID 2, not the unformatted ID 4");
+	CHECK(be32(PKT + 0x0E) == workBase + 0xC0, "INIT reserves $40 more bytes for unit 1");
+	CHECK(be32(PKT + 0x12) == workBase + 0x40, "the BPB pointer array stays at break+$40");
+	bpb1 = be32(workBase + 0x44);
+	CHECK(be32(workBase + 0x40) == workBase && bpb1 == workBase + 0x80 && be32(workBase + 0x48) == 0,
+	      "the pointer array holds unit 0's BPB, unit 1's BPB, then 0");
+	CHECK(memcmp(g_ram + workBase, part_sector(0, 0) + 0x12, 16) == 0 && be32(workBase + 16) == 34,
+	      "unit 0's BPB is ID 0's with 34 hidden sectors");
+	CHECK(memcmp(g_ram + bpb1, part_sector(2, 0) + 0x12, 16) == 0 && be32(bpb1 + 16) == 48,
+	      "unit 1's BPB is ID 2's with 48 hidden sectors");
+
+	CHECK(dev_request(0, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 0, "unit 0 MEDIA CHECK #1 says unknown");
+	CHECK(dev_request(1, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 0, "unit 1 MEDIA CHECK #1 says unknown");
+	CHECK(dev_request(0, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 0, "unit 0 MEDIA CHECK #2 says unknown");
+	CHECK(dev_request(0, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 1, "unit 0 MEDIA CHECK #3 says not changed");
+	CHECK(dev_request(1, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 0, "unit 1 MEDIA CHECK #2 still says unknown");
+	CHECK(dev_request(1, 1, 0, 0, 0) == 0 && g_ram[PKT + 0x0E] == 1, "unit 1 MEDIA CHECK #3 says not changed");
+	CHECK(dev_request(1, 2, 0, 0, 0) == 0 && be32(PKT + 0x12) == bpb1 + 0x30 && be32(bpb1 + 0x30) == bpb1,
+	      "unit 1 BUILD BPB returns unit 1's indirect cell");
+	CHECK(dev_request(0, 2, 0, 0, 0) == 0 && be32(PKT + 0x12) == workBase + 0x30,
+	      "unit 0 BUILD BPB still returns unit 0's indirect cell");
+	g_ram[PKT + 0x0D] = 0;
+	CHECK(dev_request(1, 5, 0, 0, 0) == 0 && g_ram[PKT + 0x0D] == 0x42, "unit 1 drive control reports $42");
+
+	CHECK(dev_read(1, CONFIG_SEC) == 0 && memcmp(g_ram + DEV_BUF, id2_config, PSEC) == 0,
+	      "unit 1: a sector starting with FILE (a CONFIG.SYS with a REM line) reads back unpatched");
+	CHECK(dev_read(1, ROOT_SEC) == 0 && memcmp(g_ram + DEV_BUF, part_sector(2, ROOT_SEC), PSEC) == 0,
+	      "unit 1: the root directory reads back as on disk (CONFIG.SYS size, lowercase names)");
+	CHECK(dev_read(0, ROOT_SEC) == 0 &&
+	      le32(g_ram + DEV_BUF + 0x1C) == strlen(config0) + 1 + strlen(SHELL_LINE) &&
+	      memcmp(g_ram + DEV_BUF + 32, "LOWER   TXT", 11) == 0,
+	      "unit 0: the root directory still gets the CONFIG.SYS size and name patches");
+	CHECK(dev_read(0, CONFIG_SEC) == 0 &&
+	      memcmp(g_ram + DEV_BUF, "FILES=30\r\nBUFFERS=10\r\n" SHELL_LINE "\x1A", strlen(config0) + strlen(SHELL_LINE) + 1) == 0,
+	      "unit 0: CONFIG.SYS still reads back with the SHELL line appended");
+	CHECK(dev_read(1, CONFIG_SEC) == 0 && memcmp(g_ram + DEV_BUF, id2_config, PSEC) == 0,
+	      "unit 1: its sector 4 stays unpatched once unit 0's CONFIG.SYS sector is known");
+	CHECK(dev_read(1, FAT_SEC) == 0 &&
+	      g_ram[DEV_BUF + 3] == 0x03 && g_ram[DEV_BUF + 4] == 0xF0 && g_ram[DEV_BUF + 5] == 0xFF,
+	      "unit 1: ID 2's FAT reads back packed to 12 bits");
+
+	CHECK(dev_read(1, 7) == 0 && memcmp(g_ram + DEV_BUF, part_sector(2, 7), PSEC) == 0,
+	      "READ on unit 1 returns ID 2's partition sector 7");
+	CHECK(dev_read(0, 7) == 0 && memcmp(g_ram + DEV_BUF, part_sector(0, 7), PSEC) == 0,
+	      "READ on unit 0 returns ID 0's partition sector 7");
+
+	memset(g_ram + DEV_BUF, 0x66, PSEC);
+	CHECK(dev_request(1, 8, DEV_BUF, 1, 9) == 0, "WRITE on unit 1 succeeds");
+	for (i = 0, same = 1; i < PSEC; i++) same &= part_sector(2, 9)[i] == 0x66;
+	CHECK(same && part_sector(0, 9)[0] == 'S', "the write lands in ID 2's partition sector 9, not ID 0's");
+	CHECK(SASI_IsDirty(SCSI_TARGET_SLOT(2)) && !SASI_IsDirty(0) && !SASI_IsDirty(SCSI_TARGET_SLOT(4)),
+	      "the write dirties ID 2's slot (18) only");
+	SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(2));
+
+	CHECK(dev_read(2, 7) != 0 && g_ram[PKT + 4] == 0x02, "a READ for unit 2 of 2 fails with not ready");
+	CHECK(dev_request(2, 1, 0, 0, 0) != 0 && g_ram[PKT + 4] == 0x02, "a MEDIA CHECK for unit 2 of 2 fails with not ready");
+	g_mounted[2] = 0;
+	CHECK(dev_read(1, 7) != 0 && g_ram[PKT + 4] == 0x02, "unit 1 is not ready after ID 2 is ejected");
+	CHECK(dev_read(0, 7) == 0 && memcmp(g_ram + DEV_BUF, part_sector(0, 7), PSEC) == 0,
+	      "unit 0 still reads after ID 2 is ejected");
+	g_mounted[2] = 1;
+	g_mounted[4] = 0;
+}
+
 int main(void)
 {
 	memset(&Config, 0, sizeof(Config));
@@ -531,6 +617,7 @@ int main(void)
 	g_bus_mode = 1;
 
 	check_block_driver_one_unit();
+	check_block_driver_two_units();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
