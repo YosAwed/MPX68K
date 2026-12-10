@@ -15,8 +15,8 @@
 Win68Conf Config;
 BYTE IOC_IntStat;
 BYTE IOC_IntVect;
-BYTE *s_disk_image_buffer[5];
-long s_disk_image_buffer_size[5];
+BYTE *s_disk_image_buffer[DISK_IMAGE_BUFFER_COUNT];
+long s_disk_image_buffer_size[DISK_IMAGE_BUFFER_COUNT];
 
 static int g_opt1_held = 0;
 static int g_fuk_active = 0;

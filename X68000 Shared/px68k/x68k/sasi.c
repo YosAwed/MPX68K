@@ -103,274 +103,231 @@ int SASI_IsReady(void)
 		return 0;
 }
 
-#undef File_Open
-#undef File_Close
-#undef File_Read
-#undef File_Seek
-#undef File_Write
-#define File_Open	Sasi_Open
-#define File_Close	Sasi_Close
-#define File_Read	Sasi_Read
-#define File_Seek	Sasi_Seek
-#define File_Write	Sasi_Write
-extern BYTE* s_disk_image_buffer[5];
-extern long s_disk_image_buffer_size[5];
+extern int X68000_GetStorageBusMode(void);
 
-static int s_Sasi_pos;
-static DWORD s_Sasi_image_size[5] = {0}; // Track HDD image sizes for capacity reporting
-static BYTE s_Sasi_dirty_flag[5] = {0}; // Track if HDD data has been modified
-
-static int SASI_IsDriveReady(int index)
+// The slot a command on (device, unit) reads and writes. Only the SASI bus
+// has one slot per device/unit pair. On the SCSI buses the image lives in
+// slot 0 and every SASI device/unit mirrors it: Human68k builds that still
+// probe SASI during late init must see the SCSI disk there.
+static int SASI_ResolveSlot(int device, int unit)
 {
-	if (index < 0 || index >= 16) {
+	if (X68000_GetStorageBusMode() != 0) {
 		return 0;
 	}
-	return (Config.HDImage[index][0] != '\0') ? 1 : 0;
+	if (device < 0 || device >= 8 || unit < 0 || unit > 1) {
+		return -1;
+	}
+	return device * 2 + unit;
 }
 
-FILEH Sasi_Open(const char* filename) {
-//	printf( "%s( \"%s\" )\n", __FUNCTION__, filename );
-	s_Sasi_pos = 0;
-	return (FILEH)s_disk_image_buffer[4];
-}
-
-int Sasi_Read( HANDLE fp, void* buf, int size ) {
-//	printf( "%s( %p, %p, %d )\n", __FUNCTION__, fp, buf, size );
-	if (s_disk_image_buffer[4] == NULL || size <= 0) {
-		ZeroMemory(buf, (size > 0) ? size : 0);
+static int SASI_IsSlotReady(int slot)
+{
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
 		return 0;
 	}
-	// Bounds check: s_Sasi_pos comes from guest-controlled seek offsets
-	if (s_Sasi_pos < 0 || (long)s_Sasi_pos >= s_disk_image_buffer_size[4]) {
-		ZeroMemory(buf, size);
-		return 0;
-	}
-	if ((long)s_Sasi_pos + (long)size > s_disk_image_buffer_size[4]) {
-		ZeroMemory(buf, size);
-		size = (int)(s_disk_image_buffer_size[4] - (long)s_Sasi_pos);
-	}
-	BYTE* pos = s_disk_image_buffer[4];
-	pos += s_Sasi_pos;
-	memcpy( buf, pos, size );
-	s_Sasi_pos += size;
-
-	return size;
-}
-int Sasi_Write( HANDLE fp, void* buf, int size ) {
-//	printf( "%s( %p, %p, %d )\n", __FUNCTION__, fp, buf, size );
-	if (s_disk_image_buffer[4] == NULL || size <= 0) {
-		return 0;
-	}
-	// Bounds check: s_Sasi_pos comes from guest-controlled seek offsets
-	if (s_Sasi_pos < 0 || (long)s_Sasi_pos >= s_disk_image_buffer_size[4]) {
-		return 0;
-	}
-	if ((long)s_Sasi_pos + (long)size > s_disk_image_buffer_size[4]) {
-		size = (int)(s_disk_image_buffer_size[4] - (long)s_Sasi_pos);
-	}
-	BYTE* pos = s_disk_image_buffer[4];
-	pos += s_Sasi_pos;
-	memcpy( pos, buf, size );
-	s_Sasi_pos += size;
-
-	return size;
+	return Config.HDImage[slot][0] != '\0' &&
+	       s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] != NULL &&
+	       s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] > 0;
 }
 
-int Sasi_Seek( HANDLE fp, int pos, int type ) {
-	switch(type) {
-		case FSEEK_SET:
-			s_Sasi_pos = (pos >= 0) ? pos : 0;
-			break;
-		default:
-			printf("***Unknown Type***\n");
-	}
-	return pos;
-}
+static BYTE s_Sasi_dirty_flag[SASI_HDD_SLOTS] = {0}; // Per-slot: buffer differs from its image file
+static int s_Sasi_slot = 0;                          // Slot of the command in progress
 
-int Sasi_Close( HANDLE fp ) {
-	return 0;
-}
-
-// Set HDD image size for capacity reporting (called when loading HDD)
-void SASI_SetImageSize(int drive, DWORD size_bytes) {
-	if (drive >= 0 && drive < 5) {
-		s_Sasi_image_size[drive] = size_bytes;
-		// printf("SASI_SetImageSize: Set drive %d size to %d bytes (%d MB)\n", 
-		       // drive, size_bytes, size_bytes / (1024*1024));
-	} else {
-		// printf("SASI_SetImageSize: Invalid drive index %d\n", drive);
+// Get number of sectors for specified slot
+static DWORD SASI_GetSectorCount(int slot) {
+	if (slot >= 0 && slot < SASI_HDD_SLOTS && s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] > 0) {
+		return (DWORD)s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] / 256;  // 256 bytes per sector
 	}
-}
-
-// Get number of sectors for specified drive
-static DWORD SASI_GetSectorCount(int drive) {
-	if (drive >= 0 && drive < 5 && s_Sasi_image_size[drive] > 0) {
-		return s_Sasi_image_size[drive] / 256;  // 256 bytes per sector
-	}
-	return 0;
-}
-
-// Get HDD image size for specified drive (public function)
-DWORD SASI_GetImageSize(int drive) {
-	if (drive >= 0 && drive < 5) {
-		DWORD size = s_Sasi_image_size[drive];
-		printf("SASI_GetImageSize: Drive %d size is %d bytes\n", drive, size);
-		return size;
-	}
-	printf("SASI_GetImageSize: Invalid drive index %d\n", drive);
 	return 0;
 }
 
 // Check if HDD has been modified since last save
-BYTE SASI_IsDirty(int drive) {
-	if (drive >= 0 && drive < 5) {
-		return s_Sasi_dirty_flag[drive];
+BYTE SASI_IsDirty(int slot) {
+	if (slot >= 0 && slot < SASI_HDD_SLOTS) {
+		return s_Sasi_dirty_flag[slot];
 	}
 	return 0;
 }
 
 // Clear dirty flag after successful save
-void SASI_ClearDirtyFlag(int drive) {
-	if (drive >= 0 && drive < 5) {
-		s_Sasi_dirty_flag[drive] = 0;
+void SASI_ClearDirtyFlag(int slot) {
+	if (slot >= 0 && slot < SASI_HDD_SLOTS) {
+		s_Sasi_dirty_flag[slot] = 0;
 	}
 }
 
 // Set dirty flag (called from SCSI IOCS write handler)
-void SASI_SetDirtyFlag(int drive) {
-	if (drive >= 0 && drive < 5) {
-		s_Sasi_dirty_flag[drive] = 1;
+void SASI_SetDirtyFlag(int slot) {
+	if (slot >= 0 && slot < SASI_HDD_SLOTS) {
+		s_Sasi_dirty_flag[slot] = 1;
 	}
 }
 
 // -----------------------------------------------------------------------
 //   HDD image write-back
 //
-//   The HDD image (SASI or SCSI) lives in s_disk_image_buffer[4]; guest
-//   writes go to that buffer and are written back to the image file later.
-//   The buffer is bound to the file it was read from when the image is
-//   mounted, and the binding ends as soon as the buffer is replaced, so a
-//   save never writes one image's data (or a half-read buffer) into another
-//   image's file. A save only happens when the guest has written something.
+//   Slot n's image (SASI, or SCSI for slot 0) lives in
+//   s_disk_image_buffer[HDD_BUFFER_INDEX(n)]; guest writes go to that buffer
+//   and are written back to the image file later. The buffer is bound to the
+//   file it was read from when the image is mounted, and the binding ends as
+//   soon as the buffer is replaced, so a save never writes one image's data
+//   (or a half-read buffer) into another image's file. A save only happens
+//   when the guest has written something to that slot.
 // -----------------------------------------------------------------------
-static pthread_mutex_t s_hdd_save_lock = PTHREAD_MUTEX_INITIALIZER;
-static char  s_hdd_bound_path[MAX_PATH];
-static BYTE* s_hdd_bound_buffer = NULL;
-static long  s_hdd_bound_size = 0;
+typedef struct {
+	char  path[MAX_PATH];
+	BYTE* buffer;
+	long  size;
+} HddBinding;
 
-static int SASI_HDDSaveLocked(void)
+static pthread_mutex_t s_hdd_save_lock = PTHREAD_MUTEX_INITIALIZER;
+static HddBinding s_hdd_bound[SASI_HDD_SLOTS];
+
+static void SASI_HDDClearBinding(int slot)
+{
+	s_hdd_bound[slot].path[0] = '\0';
+	s_hdd_bound[slot].buffer = NULL;
+	s_hdd_bound[slot].size = 0;
+}
+
+static int SASI_HDDSaveLocked(int slot)
 {
 	FILE* fp;
 	long fileSize;
 	size_t written;
+	HddBinding* bound = &s_hdd_bound[slot];
 
-	if (!s_Sasi_dirty_flag[0]) {
+	if (!s_Sasi_dirty_flag[slot]) {
 		return SASI_HDD_SAVE_CLEAN;
 	}
-	if (s_hdd_bound_path[0] == '\0' || s_hdd_bound_buffer == NULL ||
-	    s_hdd_bound_buffer != s_disk_image_buffer[4] ||
-	    s_hdd_bound_size != s_disk_image_buffer_size[4] || s_hdd_bound_size <= 0) {
+	if (bound->path[0] == '\0' || bound->buffer == NULL ||
+	    bound->buffer != s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] ||
+	    bound->size != s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] || bound->size <= 0) {
 		return SASI_HDD_SAVE_UNBOUND;
 	}
 	// Overwrite in place: never create or truncate the file. A file that
 	// is gone or has changed size is not the image this buffer came from.
-	fp = fopen(s_hdd_bound_path, "r+b");
+	fp = fopen(bound->path, "r+b");
 	if (fp == NULL) {
-		printf("SASI_HDDSave: cannot open %s for writing\n", s_hdd_bound_path);
+		printf("SASI_HDDSave: cannot open %s for writing\n", bound->path);
 		return SASI_HDD_SAVE_FAILED;
 	}
-	if (fseek(fp, 0, SEEK_END) != 0 || (fileSize = ftell(fp)) != s_hdd_bound_size) {
-		printf("SASI_HDDSave: %s is not %ld bytes - not saved\n", s_hdd_bound_path, s_hdd_bound_size);
+	if (fseek(fp, 0, SEEK_END) != 0 || (fileSize = ftell(fp)) != bound->size) {
+		printf("SASI_HDDSave: %s is not %ld bytes - not saved\n", bound->path, bound->size);
 		fclose(fp);
 		return SASI_HDD_SAVE_FAILED;
 	}
 	rewind(fp);
 	// Clear the flag before copying: a guest write made during the copy
 	// sets it again and is saved next time.
-	s_Sasi_dirty_flag[0] = 0;
-	written = fwrite(s_hdd_bound_buffer, 1, (size_t)s_hdd_bound_size, fp);
-	if (fclose(fp) != 0 || written != (size_t)s_hdd_bound_size) {
+	s_Sasi_dirty_flag[slot] = 0;
+	written = fwrite(bound->buffer, 1, (size_t)bound->size, fp);
+	if (fclose(fp) != 0 || written != (size_t)bound->size) {
 		printf("SASI_HDDSave: write error on %s (%zu of %ld bytes)\n",
-		       s_hdd_bound_path, written, s_hdd_bound_size);
-		s_Sasi_dirty_flag[0] = 1;
+		       bound->path, written, bound->size);
+		s_Sasi_dirty_flag[slot] = 1;
 		return SASI_HDD_SAVE_FAILED;
 	}
-	printf("SASI_HDDSave: saved %ld bytes to %s\n", s_hdd_bound_size, s_hdd_bound_path);
+	printf("SASI_HDDSave: saved %ld bytes to %s\n", bound->size, bound->path);
 	return SASI_HDD_SAVE_OK;
 }
 
-// The image in s_disk_image_buffer[4] was read from path: bind them.
-void SASI_HDDBind(const char* path)
+// The image in slot's buffer was read from path: bind them.
+void SASI_HDDBind(int slot, const char* path)
 {
+	int index = HDD_BUFFER_INDEX(slot);
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return;
+	}
 	pthread_mutex_lock(&s_hdd_save_lock);
-	if (path != NULL && s_disk_image_buffer[4] != NULL && s_disk_image_buffer_size[4] > 0) {
+	if (path != NULL && s_disk_image_buffer[index] != NULL && s_disk_image_buffer_size[index] > 0) {
 		// A buffer bound for the first time was just read from the file, so
 		// it matches it (anything written while it was being read is not
 		// part of either image). Binding the same buffer again keeps its
 		// pending writes.
-		if (s_hdd_bound_buffer != s_disk_image_buffer[4]) {
-			s_Sasi_dirty_flag[0] = 0;
+		if (s_hdd_bound[slot].buffer != s_disk_image_buffer[index]) {
+			s_Sasi_dirty_flag[slot] = 0;
 		}
-		strncpy(s_hdd_bound_path, path, MAX_PATH - 1);
-		s_hdd_bound_path[MAX_PATH - 1] = '\0';
-		s_hdd_bound_buffer = s_disk_image_buffer[4];
-		s_hdd_bound_size = s_disk_image_buffer_size[4];
+		strncpy(s_hdd_bound[slot].path, path, MAX_PATH - 1);
+		s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
+		s_hdd_bound[slot].buffer = s_disk_image_buffer[index];
+		s_hdd_bound[slot].size = s_disk_image_buffer_size[index];
 	} else {
-		s_hdd_bound_path[0] = '\0';
-		s_hdd_bound_buffer = NULL;
-		s_hdd_bound_size = 0;
+		SASI_HDDClearBinding(slot);
 	}
 	pthread_mutex_unlock(&s_hdd_save_lock);
 }
 
 // The image was ejected: later writes to the buffer belong to no file.
-void SASI_HDDUnbind(void)
+void SASI_HDDUnbind(int slot)
 {
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return;
+	}
 	pthread_mutex_lock(&s_hdd_save_lock);
-	s_hdd_bound_path[0] = '\0';
-	s_hdd_bound_buffer = NULL;
-	s_hdd_bound_size = 0;
+	SASI_HDDClearBinding(slot);
 	pthread_mutex_unlock(&s_hdd_save_lock);
 }
 
-int SASI_HDDSave(void)
+int SASI_HDDSave(int slot)
 {
 	int result;
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return SASI_HDD_SAVE_UNBOUND;
+	}
 	pthread_mutex_lock(&s_hdd_save_lock);
-	result = SASI_HDDSaveLocked();
+	result = SASI_HDDSaveLocked(slot);
 	pthread_mutex_unlock(&s_hdd_save_lock);
 	return result;
 }
 
-// Replaces the HDD buffer with a new one of size bytes (contents undefined,
-// for the caller to read the next image into). Unsaved writes to the old
-// image are saved first; the new buffer is bound to nothing until the
+// Saves every slot with pending writes. FAILED if any slot failed, else OK
+// if any slot was written, else CLEAN.
+int SASI_HDDSaveAll(void)
+{
+	int result = SASI_HDD_SAVE_CLEAN;
+	for (int slot = 0; slot < SASI_HDD_SLOTS; slot++) {
+		int slotResult = SASI_HDDSave(slot);
+		if (slotResult == SASI_HDD_SAVE_FAILED) {
+			result = SASI_HDD_SAVE_FAILED;
+		} else if (slotResult == SASI_HDD_SAVE_OK && result == SASI_HDD_SAVE_CLEAN) {
+			result = SASI_HDD_SAVE_OK;
+		}
+	}
+	return result;
+}
+
+// Replaces slot's HDD buffer with a new one of size bytes (contents
+// undefined, for the caller to read the next image into). Unsaved writes to
+// the old image are saved first; the new buffer is bound to nothing until the
 // caller mounts it (SASI_HDDBind via X68000_LoadHDD).
 // Returns NULL, leaving the old buffer, its binding and its pending writes
 // as they were, when those writes could not be saved: the load is refused
 // rather than the writes thrown away. (Ejecting the image unbinds it and
 // gives up its unsaved writes; a load after that goes ahead.)
-BYTE* SASI_HDDReplaceBuffer(long size)
+BYTE* SASI_HDDReplaceBuffer(int slot, long size)
 {
 	BYTE* buffer;
+	int index = HDD_BUFFER_INDEX(slot);
+	if (slot < 0 || slot >= SASI_HDD_SLOTS) {
+		return NULL;
+	}
 	pthread_mutex_lock(&s_hdd_save_lock);
-	if (SASI_HDDSaveLocked() == SASI_HDD_SAVE_FAILED) {
-		printf("SASI_HDDReplaceBuffer: unsaved HDD writes could not be saved - load refused\n");
+	if (SASI_HDDSaveLocked(slot) == SASI_HDD_SAVE_FAILED) {
+		printf("SASI_HDDReplaceBuffer: unsaved HDD writes in slot %d could not be saved - load refused\n", slot);
 		pthread_mutex_unlock(&s_hdd_save_lock);
 		return NULL;
 	}
-	s_hdd_bound_path[0] = '\0';
-	s_hdd_bound_buffer = NULL;
-	s_hdd_bound_size = 0;
-	s_Sasi_dirty_flag[0] = 0;
-	if (s_disk_image_buffer[4] != NULL) {
-		free(s_disk_image_buffer[4]);
-		s_disk_image_buffer[4] = NULL;
-		s_disk_image_buffer_size[4] = 0;
+	SASI_HDDClearBinding(slot);
+	s_Sasi_dirty_flag[slot] = 0;
+	if (s_disk_image_buffer[index] != NULL) {
+		free(s_disk_image_buffer[index]);
+		s_disk_image_buffer[index] = NULL;
+		s_disk_image_buffer_size[index] = 0;
 	}
 	buffer = (BYTE*)malloc(size);
-	s_disk_image_buffer[4] = buffer;
-	s_disk_image_buffer_size[4] = buffer ? size : 0;
+	s_disk_image_buffer[index] = buffer;
+	s_disk_image_buffer_size[index] = buffer ? size : 0;
 	pthread_mutex_unlock(&s_hdd_save_lock);
 	return buffer;
 }
@@ -413,24 +370,10 @@ void SASI_Init(void)
 	SASI_Stat = 0;
 	SASI_Error = 0;
 	SASI_SenseStatPtr = 0;
-	
-	// Initialize image size array. The dirty flags are left alone: they say
-	// whether the buffer differs from the image file, which a machine reset
-	// does not change (writes made before the reset still have to be saved).
-	for (int i = 0; i < 5; i++) {
-		s_Sasi_image_size[i] = 0;
-	}
-
-	// Restore HDD size from memory buffer (set by Swift side)
-	// This avoids file access which may fail in sandboxed environment
-	if (s_disk_image_buffer[4] != NULL && s_disk_image_buffer_size[4] > 0) {
-		DWORD size = (DWORD)s_disk_image_buffer_size[4];
-		for (int i = 0; i < 5; i++) {
-			s_Sasi_image_size[i] = size;
-		}
-		printf("SASI_Init: Restored HDD size from buffer: %ld bytes (%ld MB)\n",
-		       s_disk_image_buffer_size[4], s_disk_image_buffer_size[4] / (1024*1024));
-	}
+	s_Sasi_slot = 0;
+	// The dirty flags are left alone: they say whether a buffer differs from
+	// its image file, which a machine reset does not change (writes made before
+	// the reset still have to be saved).
 }
 
 
@@ -441,6 +384,7 @@ short SASI_Seek(void)
 {
 	// Read from memory buffer instead of file (sandbox-safe)
 	DWORD offset = SASI_Sector << 8;  // sector * 256
+	int index = HDD_BUFFER_INDEX(s_Sasi_slot);
 
 if (hddtrace) {
 FILE *fp_trace;
@@ -451,22 +395,22 @@ fclose(fp_trace);
 	ZeroMemory(SASI_Buf, 256);
 
 	// Check if HDD buffer is valid
-	if (s_disk_image_buffer[4] == NULL) {
+	if (s_disk_image_buffer[index] == NULL) {
 		return -1;  // No HDD loaded
 	}
 
 	// Check if we have valid size info
-	if (s_disk_image_buffer_size[4] <= 0) {
+	if (s_disk_image_buffer_size[index] <= 0) {
 		return -1;  // No size info
 	}
 
 	// Check bounds
-	if (offset + 256 > (DWORD)s_disk_image_buffer_size[4]) {
+	if (offset + 256 > (DWORD)s_disk_image_buffer_size[index]) {
 		return 0;  // Beyond image size
 	}
 
 	// Read from memory buffer
-	memcpy(SASI_Buf, s_disk_image_buffer[4] + offset, 256);
+	memcpy(SASI_Buf, s_disk_image_buffer[index] + offset, 256);
 	return 1;
 }
 
@@ -479,27 +423,28 @@ short SASI_Flush(void)
 	// Write to memory buffer (sandbox-safe)
 	// Swift side saves the buffer to file when needed
 	DWORD offset = SASI_Sector << 8;  // sector * 256
+	int index = HDD_BUFFER_INDEX(s_Sasi_slot);
 
 	// Check if HDD buffer is valid
-	if (s_disk_image_buffer[4] == NULL) {
+	if (s_disk_image_buffer[index] == NULL) {
 		return -1;  // No HDD loaded
 	}
 
 	// Check if we have valid size info
-	if (s_disk_image_buffer_size[4] <= 0) {
+	if (s_disk_image_buffer_size[index] <= 0) {
 		return -1;  // No size info
 	}
 
 	// Check bounds
-	if (offset + 256 > (DWORD)s_disk_image_buffer_size[4]) {
+	if (offset + 256 > (DWORD)s_disk_image_buffer_size[index]) {
 		return 0;  // Beyond image size
 	}
 
 	// Write to memory buffer
-	memcpy(s_disk_image_buffer[4] + offset, SASI_Buf, 256);
+	memcpy(s_disk_image_buffer[index] + offset, SASI_Buf, 256);
 
 	// Mark as dirty for Swift-side saving
-	s_Sasi_dirty_flag[0] = 1;
+	s_Sasi_dirty_flag[s_Sasi_slot] = 1;
 
 if (hddtrace) {
 FILE *fp;
@@ -633,18 +578,18 @@ void SASI_CheckCmd(void)
 	short result;
 	SASI_Unit = (SASI_Cmd[1]>>5)&1;			// X68kでは、ユニット番号は0か1しか取れない
 
-	// Validate SASI_Device before accessing Config.HDImage[16] array
 	if (SASI_Device >= 8) {
 		SASI_Stat = 0x02;
 		SASI_Error = 0x7f;
 		SASI_Phase += 2;
 		return;
 	}
+	s_Sasi_slot = SASI_ResolveSlot(SASI_Device, SASI_Unit);
 
 	switch(SASI_Cmd[0])
 	{
 	case 0x00:					// Test Drive Ready
-		if (SASI_IsDriveReady(SASI_Device*2+SASI_Unit))
+		if (SASI_IsSlotReady(s_Sasi_slot))
 			SASI_Stat = 0;
 		else
 		{
@@ -654,7 +599,7 @@ void SASI_CheckCmd(void)
 		SASI_Phase += 2;
 		break;
 	case 0x01:					// Recalibrate
-		if (SASI_IsDriveReady(SASI_Device*2+SASI_Unit))
+		if (SASI_IsSlotReady(s_Sasi_slot))
 		{
 			SASI_Sector = 0;
 			SASI_Stat = 0;
@@ -712,7 +657,7 @@ void SASI_CheckCmd(void)
 		}
 		break;
 	case 0x0b:					// Seek
-		if (SASI_IsDriveReady(SASI_Device*2+SASI_Unit))
+		if (SASI_IsSlotReady(s_Sasi_slot))
 		{
 			SASI_Stat = 0;
 		}
@@ -725,9 +670,9 @@ void SASI_CheckCmd(void)
 //		SASI_Phase = 9;
 		break;
 	case 0x25:					// Read Capacity (SCSI command for HDD capacity)
-		if (SASI_IsDriveReady(SASI_Device*2+SASI_Unit))
+		if (SASI_IsSlotReady(s_Sasi_slot))
 		{
-			DWORD sectorCount = SASI_GetSectorCount(SASI_Device*2+SASI_Unit);
+			DWORD sectorCount = SASI_GetSectorCount(s_Sasi_slot);
 			if (sectorCount > 0) {
 				// Return capacity data: Last logical block address (4 bytes) + Block length (4 bytes)
 				DWORD lastLBA = sectorCount - 1;
@@ -763,7 +708,7 @@ void SASI_CheckCmd(void)
 	case 0xc2:
 		SASI_Phase = 10;
 		SASI_SenseStatPtr = 0;
-		if (SASI_IsDriveReady(SASI_Device*2+SASI_Unit))
+		if (SASI_IsSlotReady(s_Sasi_slot))
 			SASI_Stat = 0;
 		else
 		{
@@ -843,11 +788,6 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 			SCSI_InjectBoot();
 			return;
 		}
-		printf("SASI_Write: device select data=$%02X HDImage[0]='%.20s' buf=%p size=%ld\n",
-		       (unsigned int)data,
-		       Config.HDImage[0],
-		       s_disk_image_buffer[4],
-		       s_disk_image_buffer_size[4]);
 		SASI_Device = 0x7f;
 		if (data)
 		{
@@ -860,25 +800,27 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 				}
 			}
 		}
-		// Check valid device range (0-7) before accessing Config.HDImage[16]
 		{
-			int ready0 = (SASI_Device < 8) ? SASI_IsDriveReady(SASI_Device*2) : 0;
-			int ready1 = (SASI_Device < 8) ? SASI_IsDriveReady(SASI_Device*2+1) : 0;
+			int slot0 = SASI_ResolveSlot(SASI_Device, 0);
+			int slot1 = SASI_ResolveSlot(SASI_Device, 1);
+			int ready0 = SASI_IsSlotReady(slot0);
+			int ready1 = SASI_IsSlotReady(slot1);
 			extern void SCSI_LogText(const char *text);
 			char slog[160];
 			snprintf(slog, sizeof(slog),
 			         "SASI_SEL dev=%d ready0=%d ready1=%d HDImg='%.40s' buf=%p size=%ld",
 			         SASI_Device, ready0, ready1,
-			         (SASI_Device < 8) ? Config.HDImage[SASI_Device*2] : "(inv)",
-			         s_disk_image_buffer[4],
-			         s_disk_image_buffer_size[4]);
+			         (slot0 >= 0) ? Config.HDImage[slot0] : "(inv)",
+			         (slot0 >= 0) ? s_disk_image_buffer[HDD_BUFFER_INDEX(slot0)] : NULL,
+			         (slot0 >= 0) ? s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot0)] : 0L);
 			SCSI_LogText(slog);
 		}
-		// X68000_SCSI_Mount mirrors the SCSI image into the SASI slots.  An
+		// On the SCSI buses every SASI ID mirrors the SCSI image (slot 0).  An
 		// unformatted SCSI image must not answer selection, or the IPL ROM
 		// would try to boot its all-zero first sector.
 		if ( (SASI_Device < 8) &&
-		     (SASI_IsDriveReady(SASI_Device*2) || SASI_IsDriveReady(SASI_Device*2+1)) &&
+		     (SASI_IsSlotReady(SASI_ResolveSlot(SASI_Device, 0)) ||
+		      SASI_IsSlotReady(SASI_ResolveSlot(SASI_Device, 1))) &&
 		     !SCSI_IsBlankImageMounted() )
 		{
 			SASI_Phase++;
