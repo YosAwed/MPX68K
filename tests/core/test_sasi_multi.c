@@ -317,6 +317,31 @@ int main(void)
 		SASI_HDDFreeStagingBuffer(staged);
 	}
 
+	/* Reopening the same image into the same slot while dirty preserves pending writes. */
+	unmount_all();
+	mount(1, 0x30, IMG_SIZE);
+	write_sector(0, 1, 0, 0x71); /* live slot 1 has sector 0 = 0x71, file on disk still 0x30 */
+	{
+		BYTE *live1 = s_disk_image_buffer[HDD_BUFFER_INDEX(1)];
+		BYTE *stale_staged = SASI_HDDAllocStagingBuffer(IMG_SIZE);
+		memset(stale_staged, 0x30, IMG_SIZE); /* read from disk before flush */
+		CHECK(SASI_HDDCommitImage(1, stale_staged, IMG_SIZE, g_paths[1], 0, 0, 0) == 1,
+		      "reopening same dirty image into same slot succeeds");
+		CHECK(s_disk_image_buffer[HDD_BUFFER_INDEX(1)] == live1 && live1[0] == 0x71,
+		      "same-image remount keeps flushed live buffer instead of stale staged snapshot");
+		CHECK(!SASI_IsDirty(1), "same-image remount flushed pending writes");
+		write_sector(0, 1, 1, 0x72);
+		CHECK(SASI_HDDSave(1) == SASI_HDD_SAVE_OK, "later save after same-image remount succeeds");
+		{
+			FILE *fp = fopen(g_paths[1], "rb");
+			BYTE s0[SECTOR], s1[SECTOR];
+			CHECK(fp && fread(s0, 1, SECTOR, fp) == SECTOR && fread(s1, 1, SECTOR, fp) == SECTOR &&
+			      s0[0] == 0x71 && s1[0] == 0x72,
+			      "file retains both earlier sector-0 write and later sector-1 write");
+			if (fp) fclose(fp);
+		}
+	}
+
 	/* Replacing a bound path with a hard link to another slot's file is refused on save. */
 	unmount_all();
 	mount(0, 0x60, IMG_SIZE);

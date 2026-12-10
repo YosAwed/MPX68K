@@ -286,6 +286,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if refuseSCSIImageMountedElsewhere(url: url, id: 0) {
             return
         }
+        let startBusGeneration = GameScene.storageBusTransitionGeneration
         let accessible = url.startAccessingSecurityScopedResource()
         let bookmarkData = try? url.bookmarkData(
             options: .withSecurityScope,
@@ -307,6 +308,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             let staged = self.stageSCSIImageBuffer(path: url.path)
 
             DispatchQueue.main.async {
+                guard GameScene.storageBusTransitionGeneration == startBusGeneration else {
+                    if let staged = staged {
+                        X68000_FreeHDDStagingBuffer(staged.buffer)
+                    }
+                    if accessible { url.stopAccessingSecurityScopedResource() }
+                    warningLog("Cancelling stale SCSI(ID0) mount after bus switch: \(url.path)", category: .fileSystem)
+                    return
+                }
+
                 guard let staged = staged else {
                     if accessible { url.stopAccessingSecurityScopedResource() }
                     self.appendSCSILog("MAC_SCSI_MOUNT preload_failed path=\(url.path)")
@@ -2760,8 +2770,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         }
 
         if currentMode == .sasi {
-            let sasiSlots = mountedSASISlots()
-            if !sasiSlots.isEmpty {
+            if !mountedSASISlots().isEmpty {
                 let alert = NSAlert()
                 alert.messageText = "Switch to SCSI Mode?"
                 alert.informativeText = "SASI のハードディスクを保存・アンマウントして SCSI に切り替えます。よろしいですか？"
@@ -2769,11 +2778,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 alert.addButton(withTitle: "Switch")
                 alert.addButton(withTitle: "Cancel")
                 if alert.runModal() != .alertFirstButtonReturn { return }
-                guard saveAndEjectSASISlots(sasiSlots) else { return }
             }
+            // Advance generation before re-snapshotting so no in-flight SASI open
+            // can commit after the confirmation modal and survive the bus switch.
+            GameScene.storageBusTransitionGeneration &+= 1
+            let slotsToEject = mountedSASISlots()
+            if !slotsToEject.isEmpty {
+                guard saveAndEjectSASISlots(slotsToEject) else { return }
+            }
+        } else {
+            GameScene.storageBusTransitionGeneration &+= 1
         }
 
-        GameScene.storageBusTransitionGeneration &+= 1
         coreSetStorageBusMode(.scsi)
         UserDefaults.standard.storageBusMode = .scsi
         cachedStorageBusMode = StorageBusMode.scsi.rawValue
@@ -2798,9 +2814,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 DiskStateManager.shared.recordHDDEject(slot: 0)
             }
             ejectSCSIDataTargets()
+            GameScene.storageBusTransitionGeneration &+= 1
         } else if currentMode == .sasi {
-            let sasiSlots = mountedSASISlots()
-            if !sasiSlots.isEmpty {
+            if !mountedSASISlots().isEmpty {
                 let alert = NSAlert()
                 alert.messageText = "Switch to SCSI-U Mode?"
                 alert.informativeText = "SASI のハードディスクを保存・アンマウントして SCSI-U に切り替えます。よろしいですか？"
@@ -2808,11 +2824,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 alert.addButton(withTitle: "Switch")
                 alert.addButton(withTitle: "Cancel")
                 if alert.runModal() != .alertFirstButtonReturn { return }
-                guard saveAndEjectSASISlots(sasiSlots) else { return }
             }
+            GameScene.storageBusTransitionGeneration &+= 1
+            let slotsToEject = mountedSASISlots()
+            if !slotsToEject.isEmpty {
+                guard saveAndEjectSASISlots(slotsToEject) else { return }
+            }
+        } else {
+            GameScene.storageBusTransitionGeneration &+= 1
         }
 
-        GameScene.storageBusTransitionGeneration &+= 1
         coreSetStorageBusMode(.scsiU)
         performSCSIUConnect(rollbackToSASIOnFailure: true) { [weak self] in
             guard let self = self else { return }
@@ -2997,6 +3018,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if coreGetSCSI0State().ready {
             if coreEjectSCSI0() {
                 clearPersistedSCSI0State()
+                DiskStateManager.shared.recordHDDEject(slot: 0)
                 infoLog("SCSI(ID0) image ejected", category: .fileSystem)
                 NotificationCenter.default.post(name: .diskImageLoaded, object: nil)
                 updateMenuOnFileOperation()

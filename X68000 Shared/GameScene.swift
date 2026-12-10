@@ -688,6 +688,15 @@ class GameScene: SKScene {
             showAlert(title: "Error", message: "HDD size must be multiple of 256 bytes.")
             return
         }
+
+        // Refuse to overwrite a file that is currently mounted in any HDD slot.
+        let owningSlot = X68000_HDDFindOwningSlot(-1, url.path)
+        if owningSlot >= 0 {
+            warningLog("Refusing to overwrite mounted HDD image at \(url.path) (HD\(owningSlot))", category: .fileSystem)
+            showAlert(title: "Error",
+                      message: "このファイルは既に HD\(owningSlot) にマウントされているため上書きできません。")
+            return
+        }
         
         do {
             // Create empty data filled with zeros
@@ -699,14 +708,19 @@ class GameScene: SKScene {
             infoLog("Empty HDD created successfully: \(url.lastPathComponent)", category: .fileSystem)
             infoLog("Size: \(emptyData.count) bytes", category: .fileSystem)
             
-            // Automatically load the created HDD
+            // Automatically load the created HDD and report the actual mount outcome.
             DispatchQueue.main.async {
                 infoLog("Auto-loading created HDD...", category: .fileSystem)
-                self.loadHDD(url: url, slot: 0)
-                
-                // Show success message
-                self.showAlert(title: "Success", 
-                              message: "Empty HDD '\(url.lastPathComponent)' created and mounted successfully.")
+                self.loadHDD(url: url, slot: 0) { result in
+                    switch result {
+                    case .success:
+                        self.showAlert(title: "Success",
+                                       message: "Empty HDD '\(url.lastPathComponent)' created and mounted successfully.")
+                    case .failure(let error):
+                        self.showAlert(title: "HDD Created (Mount Failed)",
+                                       message: "Empty HDD '\(url.lastPathComponent)' was created, but could not be mounted: \(error.localizedDescription)")
+                    }
+                }
             }
             
         } catch {

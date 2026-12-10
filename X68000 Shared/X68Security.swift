@@ -90,11 +90,18 @@ class X68Security {
         let fileHandle = try FileHandle(forReadingFrom: url)
         defer { try? fileHandle.close() }
 
-        var st = stat()
-        let identity: (dev: UInt64, ino: UInt64)? =
-            (fstat(fileHandle.fileDescriptor, &st) == 0)
-            ? (UInt64(st.st_dev), UInt64(st.st_ino))
-            : nil
+        var stBefore = stat()
+        guard fstat(fileHandle.fileDescriptor, &stBefore) == 0 else {
+            throw X68MacError.diskImageCorrupted(
+                "Failed to stat open disk image: \(url.lastPathComponent)"
+            )
+        }
+        guard Int64(stBefore.st_size) == expectedSize else {
+            throw X68MacError.diskImageCorrupted(
+                "File size changed for \(url.lastPathComponent): expected \(expectedSize), got \(stBefore.st_size)"
+            )
+        }
+        let identity: (dev: UInt64, ino: UInt64) = (UInt64(stBefore.st_dev), UInt64(stBefore.st_ino))
 
         var bytesCopied: Int64 = 0
         while bytesCopied < expectedSize {
@@ -115,6 +122,16 @@ class X68Security {
         guard bytesCopied == expectedSize else {
             throw X68MacError.diskImageCorrupted(
                 "Streamed bytes mismatch for \(url.lastPathComponent): expected \(expectedSize), got \(bytesCopied)"
+            )
+        }
+
+        var stAfter = stat()
+        guard fstat(fileHandle.fileDescriptor, &stAfter) == 0,
+              Int64(stAfter.st_size) == expectedSize,
+              stAfter.st_dev == stBefore.st_dev,
+              stAfter.st_ino == stBefore.st_ino else {
+            throw X68MacError.diskImageCorrupted(
+                "File changed during read for \(url.lastPathComponent)"
             )
         }
         return identity
