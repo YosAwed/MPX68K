@@ -44,8 +44,6 @@ extern c68k_struc C68K;
 	BYTE	SCSIIPL[0x2000];
 	BYTE	SCSIROM_DAT[0x2000];
 
-extern BYTE* s_disk_image_buffer[5];
-extern long s_disk_image_buffer_size[5];
 static int s_spc_access_log_count = 0;
 static int s_iocs_data_offset_cache_valid = 0;
 static DWORD s_iocs_data_offset_cache = 0;
