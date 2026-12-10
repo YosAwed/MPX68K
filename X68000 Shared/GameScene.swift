@@ -535,9 +535,17 @@ class GameScene: SKScene {
                                 )))
                                 return
                             }
-                            _ = X68000_SCSI_Eject(0, 0)
+                            let mountedDataTargets = DiskMountState.scsiDataTargetIDs.filter {
+                                X68000_SCSI_IsMounted(0, Int32($0)) != 0
+                            }
+                            if X68000_SCSI_IsMounted(0, 0) != 0, X68000_SCSI_Eject(0, 0) != 0 {
+                                DiskStateManager.shared.recordHDDEject(slot: 0)
+                            }
                             GameScene.storageBusTransitionGeneration &+= 1
                             X68000_SetStorageBusMode(0)
+                            for id in mountedDataTargets where X68000_SCSI_IsMounted(0, Int32(id)) == 0 {
+                                DiskStateManager.shared.recordHDDEject(slot: DiskMountState.hddSlot(scsiID: id))
+                            }
                             #if os(macOS)
                             UserDefaults.standard.set(0, forKey: "StorageBusMode")
                             UserDefaults.standard.set(false, forKey: "SCSI0Ready")

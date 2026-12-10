@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "common.h"
@@ -174,6 +175,26 @@ int main(void)
 	SASI_HDDUnbind(0);
 	CHECK(SASI_HDDReplaceBuffer(0, IMG_SIZE) != NULL, "replace goes ahead after eject");
 	CHECK(!SASI_IsDirty(0), "replaced buffer starts clean");
+
+	/* Reopening the same image after an intervening save (so commit sees CLEAN)
+	 * must keep the authoritative live buffer instead of installing stale staged bytes. */
+	{
+		struct stat st;
+		BYTE *stale_staged;
+		mount(a);
+		CHECK(stat(a, &st) == 0, "stat image a succeeds");
+		stale_staged = SASI_HDDAllocStagingBuffer(IMG_SIZE);
+		CHECK(stale_staged != NULL, "alloc stale staging buffer succeeds");
+		memset(stale_staged, 0x22, IMG_SIZE);  /* snapshot before guest write */
+		guest_write(0x99);                     /* guest writes after staging */
+		CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_OK, "intervening save flushes guest write");
+		CHECK(!SASI_IsDirty(0), "slot is clean after intervening save");
+		CHECK(SASI_HDDCommitImage(0, stale_staged, IMG_SIZE, a, 1,
+		                          (unsigned long long)st.st_dev, (unsigned long long)st.st_ino) == 1,
+		      "same-image commit after intervening save succeeds");
+		CHECK(s_disk_image_buffer[4][0] == 0x99,
+		      "live buffer keeps freshly saved byte 0x99 instead of stale staged 0x22");
+	}
 
 	SASI_HDDUnbind(0);
 	unlink(a);

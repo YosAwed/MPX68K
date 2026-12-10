@@ -184,6 +184,7 @@ typedef struct {
 	int   has_identity;
 	dev_t dev;
 	ino_t ino;
+	int   saved_since_bind;
 } HddBinding;
 
 static pthread_mutex_t s_hdd_save_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -197,6 +198,7 @@ static void SASI_HDDClearBinding(int slot)
 	s_hdd_bound[slot].has_identity = 0;
 	s_hdd_bound[slot].dev = 0;
 	s_hdd_bound[slot].ino = 0;
+	s_hdd_bound[slot].saved_since_bind = 0;
 	s_hdd_generation[slot]++;
 }
 
@@ -304,6 +306,7 @@ static int SASI_HDDSaveLocked(int slot)
 		s_Sasi_dirty_flag[slot] = 1;
 		return SASI_HDD_SAVE_FAILED;
 	}
+	bound->saved_since_bind = 1;
 	printf("SASI_HDDSave: saved %ld bytes to %s\n", bound->size, bound->path);
 	return SASI_HDD_SAVE_OK;
 }
@@ -362,6 +365,7 @@ int SASI_HDDBind(int slot, const char* path)
 		                    strcmp(s_hdd_bound[slot].path, path) == 0);
 		if (s_hdd_bound[slot].buffer != s_disk_image_buffer[index]) {
 			s_Sasi_dirty_flag[slot] = 0;
+			s_hdd_bound[slot].saved_since_bind = 0;
 		}
 		strncpy(s_hdd_bound[slot].path, path, MAX_PATH - 1);
 		s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
@@ -389,6 +393,18 @@ void SASI_HDDUnbind(int slot)
 	pthread_mutex_lock(&s_hdd_save_lock);
 	SASI_HDDClearBinding(slot);
 	pthread_mutex_unlock(&s_hdd_save_lock);
+}
+
+unsigned int SASI_HDDGeneration(int slot)
+{
+	unsigned int gen;
+	if (slot < 0 || slot >= HDD_IMAGE_SLOTS) {
+		return 0;
+	}
+	pthread_mutex_lock(&s_hdd_save_lock);
+	gen = s_hdd_generation[slot];
+	pthread_mutex_unlock(&s_hdd_save_lock);
+	return gen;
 }
 
 int SASI_HDDSave(int slot)
@@ -464,10 +480,11 @@ int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* pa
 		return 0;
 	}
 	// If the caller reopened the exact same backing file into the same slot
-	// while it had pending writes that were just flushed above, staged_buffer
-	// was read before that flush and holds stale bytes. Keep the live buffer
-	// (which already matches the just-saved file) and free staged_buffer.
-	if (saveRes == SASI_HDD_SAVE_OK &&
+	// while the live mount is authoritative (writes were just flushed above,
+	// or already flushed by an intervening save such as app deactivation),
+	// staged_buffer may hold stale bytes read before those writes/saves.
+	// Keep the authoritative live buffer and free staged_buffer.
+	if ((saveRes == SASI_HDD_SAVE_OK || s_hdd_bound[slot].saved_since_bind) &&
 	    s_disk_image_buffer[index] != NULL &&
 	    s_disk_image_buffer_size[index] == size &&
 	    SASI_IdentityMatchesBinding(&s_hdd_bound[slot], has_identity, (dev_t)dev, (ino_t)ino, path)) {
@@ -489,6 +506,7 @@ int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* pa
 	s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
 	s_hdd_bound[slot].buffer = staged_buffer;
 	s_hdd_bound[slot].size = size;
+	s_hdd_bound[slot].saved_since_bind = 0;
 	SASI_RecordBindingIdentity(&s_hdd_bound[slot], path, has_identity, (dev_t)dev, (ino_t)ino);
 	s_hdd_generation[slot]++;
 	pthread_mutex_unlock(&s_hdd_save_lock);

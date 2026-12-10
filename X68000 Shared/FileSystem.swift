@@ -1472,15 +1472,18 @@ class FileSystem {
         }
         
         // Eject HDD if mounted (save pending writes first; keep mounted on save failure)
+        var failedDrives: [String] = []
         for slot in 0..<DiskMountState.usableHDDSlots where X68000_IsHDDReady(slot) != 0 {
             infoLog("HDD\(slot) mounted, saving before eject...", category: .fileSystem)
             guard X68000_SaveHDDSlot(slot) != 0 else {
                 errorLog("Failed to save HDD\(slot) during clearAllDiskImages; keeping mounted", category: .fileSystem)
+                failedDrives.append("HD\(slot)")
                 continue
             }
             if slot == 0 && X68000_SCSI_IsMounted(0, 0) != 0 {
                 guard X68000_SCSI_Eject(0, 0) != 0 else {
                     errorLog("Failed to eject SCSI ID 0 during clearAllDiskImages; keeping mounted", category: .fileSystem)
+                    failedDrives.append("SCSI ID 0")
                     continue
                 }
             } else {
@@ -1494,6 +1497,7 @@ class FileSystem {
             guard X68000_SaveHDDSlot(slot) != 0,
                   X68000_SCSI_Eject(0, Int32(id)) != 0 else {
                 errorLog("Failed to save/eject SCSI ID \(id) during clearAllDiskImages; keeping mounted", category: .fileSystem)
+                failedDrives.append("SCSI ID \(id)")
                 continue
             }
             DiskStateManager.shared.recordHDDEject(slot: slot)
@@ -1502,7 +1506,11 @@ class FileSystem {
         // Save current state after clearing all disks
         saveCurrentDiskState()
         
-        infoLog("All disk images cleared successfully", category: .fileSystem)
+        if failedDrives.isEmpty {
+            infoLog("All disk images cleared successfully", category: .fileSystem)
+        } else {
+            warningLog("Partially cleared disk images; kept mounted after save/eject failure: \(failedDrives.joined(separator: ", "))", category: .fileSystem)
+        }
     }
     
     /// Efficiently scan directory for disk images using FileManager enumerator and URLResourceValues
