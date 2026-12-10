@@ -194,6 +194,30 @@ int main(void)
 		      "same-image commit after intervening save succeeds");
 		CHECK(s_disk_image_buffer[4][0] == 0x99,
 		      "live buffer keeps freshly saved byte 0x99 instead of stale staged 0x22");
+
+		/* Replacing path a externally with a same-sized file having a new inode while
+		 * clean must install the new staged bytes instead of retaining the old buffer. */
+		{
+			char tmp_replace[256];
+			struct stat st_new;
+			BYTE *new_staged;
+			make_file(tmp_replace, 0x77, IMG_SIZE);
+			CHECK(rename(tmp_replace, a) == 0, "replace image a with a new inode");
+			CHECK(stat(a, &st_new) == 0 && st_new.st_ino != st.st_ino,
+			      "replaced image a has a distinct inode");
+			new_staged = SASI_HDDAllocStagingBuffer(IMG_SIZE);
+			CHECK(new_staged != NULL, "alloc replacement staging buffer succeeds");
+			memset(new_staged, 0x77, IMG_SIZE);
+			CHECK(SASI_HDDCommitImage(0, new_staged, IMG_SIZE, a, 1,
+			                          (unsigned long long)st_new.st_dev,
+			                          (unsigned long long)st_new.st_ino) == 1,
+			      "commit of externally replaced inode succeeds");
+			CHECK(s_disk_image_buffer[4][0] == 0x77,
+			      "live buffer installs new inode bytes 0x77 instead of retaining old 0x99");
+			guest_write(0x88);
+			CHECK(SASI_HDDSave(0) == SASI_HDD_SAVE_OK && file_is(a, 0x88),
+			      "saving after new-inode commit writes to the new inode");
+		}
 	}
 
 	SASI_HDDUnbind(0);

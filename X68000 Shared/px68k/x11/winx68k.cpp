@@ -1763,6 +1763,8 @@ void X68000_SetStorageBusMode(int mode)
 		g_storage_bus_mode = 0;
 	}
 	if (g_storage_bus_mode != 1) {
+		WinX68k_ClearSCSIImageState();
+		SCSI_InvalidateTransferCache();
 		WinX68k_EjectSCSIDataTargets();
 	}
 

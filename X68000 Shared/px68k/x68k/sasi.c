@@ -202,6 +202,21 @@ static void SASI_HDDClearBinding(int slot)
 	s_hdd_generation[slot]++;
 }
 
+static int SASI_RecordedIdentityMatches(const HddBinding* bound, int has_id, dev_t dev, ino_t ino, const char* path)
+{
+	struct stat sp;
+	if (!bound || bound->path[0] == '\0' || !bound->has_identity) {
+		return 0;
+	}
+	if (has_id) {
+		return bound->dev == dev && bound->ino == ino;
+	}
+	if (path && path[0] != '\0' && stat(path, &sp) == 0) {
+		return bound->dev == sp.st_dev && bound->ino == sp.st_ino;
+	}
+	return 0;
+}
+
 static int SASI_IdentityMatchesBinding(const HddBinding* bound, int has_id, dev_t dev, ino_t ino, const char* path)
 {
 	struct stat sb;
@@ -479,15 +494,17 @@ int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* pa
 		pthread_mutex_unlock(&s_hdd_save_lock);
 		return 0;
 	}
-	// If the caller reopened the exact same backing file into the same slot
-	// while the live mount is authoritative (writes were just flushed above,
-	// or already flushed by an intervening save such as app deactivation),
-	// staged_buffer may hold stale bytes read before those writes/saves.
-	// Keep the authoritative live buffer and free staged_buffer.
+	// If the caller reopened the exact same backing file (matching the
+	// binding's recorded device/inode) into the same slot while the live
+	// mount is authoritative (writes were just flushed above, or already
+	// flushed by an intervening save such as app deactivation), staged_buffer
+	// may hold stale bytes read before those writes/saves. Keep the
+	// authoritative live buffer and free staged_buffer. If the path was
+	// externally replaced with a different inode while clean, install staging.
 	if ((saveRes == SASI_HDD_SAVE_OK || s_hdd_bound[slot].saved_since_bind) &&
 	    s_disk_image_buffer[index] != NULL &&
 	    s_disk_image_buffer_size[index] == size &&
-	    SASI_IdentityMatchesBinding(&s_hdd_bound[slot], has_identity, (dev_t)dev, (ino_t)ino, path)) {
+	    SASI_RecordedIdentityMatches(&s_hdd_bound[slot], has_identity, (dev_t)dev, (ino_t)ino, path)) {
 		free(staged_buffer);
 		strncpy(s_hdd_bound[slot].path, path, MAX_PATH - 1);
 		s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
