@@ -134,8 +134,10 @@ static void WinX68k_RestoreSASI_SRAM(void) {
 		memcpy(SRAM, s_sram_sasi, 0x4000);
 	}
 }
-static int g_scsi0_mounted = 0;
-static char g_scsi0_path[MAX_PATH] = {0};
+// Image path of each SCSI ID on the SCSI image bus (IDs 0-6; 7 is the host);
+// empty when nothing is mounted there.
+#define SCSI_IMAGE_IDS (SCSI_EXTRA_TARGETS + 1)
+static char g_scsi_path[SCSI_IMAGE_IDS][MAX_PATH] = {{0}};
 static int g_scsi_boot_pending = 0;
 static int g_enable_scsi_dev_driver = 0;
 static unsigned int g_scsi_link_scan_slice_count = 0;
@@ -160,11 +162,28 @@ static void X68000_AppendSCSILog(const char* message);
 static DWORD X68000_ReadIplLong(DWORD offset, int useDirect);
 static DWORD X68000_DecodeIplVectorAddress(DWORD raw);
 
+static int
+WinX68k_SCSIMounted(int id)
+{
+	return g_scsi_path[id][0] != '\0';
+}
+
 static void
 WinX68k_ClearSCSIImageState(void)
 {
-	g_scsi0_mounted = 0;
-	g_scsi0_path[0] = '\0';
+	g_scsi_path[0][0] = '\0';
+}
+
+// IDs 1-6 exist only on the SCSI image bus.
+static void
+WinX68k_EjectSCSIDataTargets(void)
+{
+	for (int id = 1; id < SCSI_IMAGE_IDS; id++) {
+		if (WinX68k_SCSIMounted(id)) {
+			g_scsi_path[id][0] = '\0';
+			SASI_HDDUnbind(SCSI_TARGET_SLOT(id));
+		}
+	}
 }
 
 static DWORD
@@ -502,11 +521,11 @@ WinX68k_Reset(void)
     {
         char dbg[256];
         snprintf(dbg, sizeof(dbg), "RESET bus_mode=%d scsi0=%d HDImage='%.40s' SRAM18=%02X",
-            g_storage_bus_mode, g_scsi0_mounted, Config.HDImage[0], SRAM[0x18 ^ 1]);
+            g_storage_bus_mode, WinX68k_SCSIMounted(0), Config.HDImage[0], SRAM[0x18 ^ 1]);
         DebugLog(dbg);
     }
     printf("WinX68k_Reset called: g_storage_bus_mode=%d g_scsi0_mounted=%d\n",
-           g_storage_bus_mode, g_scsi0_mounted);
+           g_storage_bus_mode, WinX68k_SCSIMounted(0));
     {   // @added by GOROman
         VLINE_TOTAL = 567;
         VLINE = 0;
@@ -610,7 +629,7 @@ WinX68k_Reset(void)
 #if defined(HAVE_C68K)
 	// IPL-ROM-first SCSI boot: IPL ROMに通常起動させ、SASIデバイススキャン時に
 	// SCSIブートセクタを注入する。
-	if ((g_storage_bus_mode == 1 && g_scsi0_mounted) ||
+	if ((g_storage_bus_mode == 1 && WinX68k_SCSIMounted(0)) ||
 	    (g_storage_bus_mode == 2 && SCSIU_IsConnected())) {
 		// Save SASI SRAM if switching from SASI mode
 		{
@@ -1281,7 +1300,7 @@ static void MonitorDiagnosticSnapshot_Update(void)
 
     next.valid = 1;
     next.storageBusMode = g_storage_bus_mode;
-    next.scsi0Mounted = g_scsi0_mounted;
+    next.scsi0Mounted = WinX68k_SCSIMounted(0);
     next.scsiImageBytes = s_disk_image_buffer_size[HDD_BUFFER_INDEX(0)];
     next.scsiBootPending = g_scsi_boot_pending;
     next.scsiDeviceDriverEnabled = g_enable_scsi_dev_driver;
@@ -1730,6 +1749,9 @@ void X68000_SetStorageBusMode(int mode)
 	} else {
 		g_storage_bus_mode = 0;
 	}
+	if (g_storage_bus_mode != 1) {
+		WinX68k_EjectSCSIDataTargets();
+	}
 
 	if (g_storage_bus_mode == 0) {
 		// Restore the native SASI register map immediately so a prior SCSI
@@ -1749,27 +1771,69 @@ void X68000_SetStorageBusMode(int mode)
 	// For SASI/FDD, we don't modify SRAM to respect user's SWITCH.X setting.
 }
 
+static int WinX68k_IsSCSIImageID(int host, int id)
+{
+	return host == 0 && id >= 0 && id < SCSI_IMAGE_IDS;
+}
+
 int X68000_SCSI_IsMounted(int host, int id)
 {
-	if (host == 0 && id == 0) {
-		return g_scsi0_mounted;
-	}
-	return 0;
+	return WinX68k_IsSCSIImageID(host, id) && WinX68k_SCSIMounted(id);
 }
 
 const char* X68000_SCSI_GetImagePath(int host, int id)
 {
-	if (host == 0 && id == 0 && g_scsi0_mounted) {
-		return g_scsi0_path;
+	if (X68000_SCSI_IsMounted(host, id)) {
+		return g_scsi_path[id];
 	}
 	return NULL;
+}
+
+// The image buffer of SCSI ID id: the old image's pending writes are saved
+// and it is unbound from its file before the next image is read in. NULL
+// (load refused, old image kept) when those writes cannot be saved.
+BYTE* X68000_SCSI_GetImageBufferPointer(int id, long size)
+{
+	if (!WinX68k_IsSCSIImageID(0, id)) {
+		return NULL;
+	}
+	return SASI_HDDReplaceBuffer(SCSI_TARGET_SLOT(id), size);
+}
+
+// IDs 1-6 are data disks next to the ID 0 boot disk: they need the SCSI
+// image bus and leave the bus mode, the boot and the SASI mirror to ID 0.
+static int WinX68k_MountSCSIDataTarget(int id, const char* path)
+{
+	int slot = SCSI_TARGET_SLOT(id);
+	if (g_storage_bus_mode != 1) {
+		printf("X68000_SCSI_Mount: ID %d needs the SCSI image bus\n", id);
+		return 0;
+	}
+	if (s_disk_image_buffer[HDD_BUFFER_INDEX(slot)] == NULL || s_disk_image_buffer_size[HDD_BUFFER_INDEX(slot)] <= 0) {
+		printf("X68000_SCSI_Mount: ID %d buffer not initialized for %s\n", id, path);
+		return 0;
+	}
+	// Two buffers of one file would each save over the other's writes.
+	for (int other = 0; other < SCSI_IMAGE_IDS; other++) {
+		if (other != id && strcmp(g_scsi_path[other], path) == 0) {
+			printf("X68000_SCSI_Mount: %s is already mounted as ID %d\n", path, other);
+			return 0;
+		}
+	}
+	strncpy(g_scsi_path[id], path, MAX_PATH - 1);
+	g_scsi_path[id][MAX_PATH - 1] = '\0';
+	SASI_HDDBind(slot, path);
+	return 1;
 }
 
 int X68000_SCSI_Mount(int host, int id, const char* path, int flags)
 {
 	(void)flags;
-	if (host != 0 || id != 0 || path == NULL || path[0] == '\0') {
+	if (!WinX68k_IsSCSIImageID(host, id) || path == NULL || path[0] == '\0') {
 		return 0;
+	}
+	if (id != 0) {
+		return WinX68k_MountSCSIDataTarget(id, path);
 	}
 	if (SCSIU_IsConnected()) {
 		SCSIU_StopBridge();
@@ -1790,9 +1854,8 @@ int X68000_SCSI_Mount(int host, int id, const char* path, int flags)
 	g_storage_bus_mode = 1;
 	Memory_SetSCSIMode();
 	SCSI_InvalidateTransferCache();
-	g_scsi0_mounted = 1;
-	strncpy(g_scsi0_path, path, MAX_PATH - 1);
-	g_scsi0_path[MAX_PATH - 1] = '\0';
+	strncpy(g_scsi_path[0], path, MAX_PATH - 1);
+	g_scsi_path[0][MAX_PATH - 1] = '\0';
 	X68000_AppendSCSILog("SCSI_MOUNT OK");
 
 	return 1;
@@ -1800,8 +1863,13 @@ int X68000_SCSI_Mount(int host, int id, const char* path, int flags)
 
 int X68000_SCSI_Eject(int host, int id)
 {
-	if (host != 0 || id != 0) {
+	if (!WinX68k_IsSCSIImageID(host, id)) {
 		return 0;
+	}
+	if (id != 0) {
+		g_scsi_path[id][0] = '\0';
+		SASI_HDDUnbind(SCSI_TARGET_SLOT(id));
+		return 1;
 	}
 
 	WinX68k_ClearSCSIImageState();
@@ -1819,10 +1887,11 @@ int X68000_SCSIU_Connect(void)
 		WinX68k_SaveSASI_SRAM();
 	}
 
-	if (g_scsi0_mounted) {
+	if (WinX68k_SCSIMounted(0)) {
 		WinX68k_ClearSCSIImageState();
 		X68000_EjectHDD(0);
 	}
+	WinX68k_EjectSCSIDataTargets();
 
 	g_storage_bus_mode = 2;
 	SCSI_InvalidateTransferCache();
