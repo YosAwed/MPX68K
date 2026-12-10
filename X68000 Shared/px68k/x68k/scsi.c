@@ -2327,6 +2327,17 @@ static void SCSI_LogRootConfigEntry(DWORD bufAddr, DWORD startSec,
 //   ブートセクタ (先頭8セクタ=2048バイト) を HDD イメージから読み込み
 //   M68000 メモリ $002000 にコピーして d0=0 (成功) を返す
 // -----------------------------------------------------------------------
+// The IPL ROM records a ROM boot as $09E0 = 1, and _BOOTINF then reports
+// the ROM boot address from SRAM $ED000C (the SCSI board overlay serves the
+// synthetic ROM's). HUMAN.SYS takes its boot drive from that: left at 0 the
+// boot looked like a floppy boot, and with more than one SCSI unit the kernel
+// booted from the last unit instead of ID 0.
+static void SCSI_MarkROMBoot(void)
+{
+	Memory_WriteB(0x09df, 0);
+	Memory_WriteB(0x09e0, 1);
+}
+
 static void SCSI_HandleBoot(void)
 {
 #if defined(HAVE_C68K)
@@ -2477,6 +2488,7 @@ static void SCSI_HandleBoot(void)
 	// Real SCSI IPL passes boot target ID in d1 (ID0 -> $20).  Some boot
 	// sectors reuse this immediately for follow-up IOCS reads.
 	C68k_Set_DReg(&C68K, 1, 0x00000020);
+	SCSI_MarkROMBoot();
 
 	printf("SCSI_HandleBoot: Loaded %d bytes from +0x%X to $%06X (d5=%u)\n",
 	       (int)bootSize, (int)bootOffset, (int)destAddr, (unsigned int)d5Exp);
@@ -2722,6 +2734,7 @@ void SCSI_CommitDeferredBoot(void)
 	C68k_Set_DReg(&C68K, 0, 0);
 	C68k_Set_DReg(&C68K, 1, 0x00000020);
 	C68k_Set_DReg(&C68K, 5, s_scsi_deferred_d5);
+	SCSI_MarkROMBoot();
 	C68k_Set_SR(&C68K, 0x2000);
 	Memory_SetSCSIMode();
 	// FORMAT.X / SWITCH.X / HDID.X require $ED006F='V' and $ED0070 bit3
