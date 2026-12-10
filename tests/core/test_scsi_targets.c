@@ -3,9 +3,10 @@
  * synthetic SCSI ROM drives them: registers set as the caller leaves them and
  * the command byte written to the trap port $E9F800.
  *
- * Covers which image answers each call: the probe and transfer commands, the
+ * Covers which image answers each call when data disks are mounted at SCSI
+ * IDs 1-6 next to the ID 0 boot disk: the probe and transfer commands, the
  * register shapes the ID 0 boot path relies on (d2/d4 heuristics), and the
- * low-level SELECT/CMDOUT/DATAIN sequence.
+ * low-level SELECT/CMDOUT/DATAIN/DATAOUT sequence.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,7 @@ WORD TextPal[256];
 WORD Pal16[65536];
 
 static int g_bus_mode = 1;
+static int g_mounted[8];
 
 u32 C68k_Get_DReg(c68k_struc *cpu, u32 num) { return cpu->D[num]; }
 u32 C68k_Get_AReg(c68k_struc *cpu, u32 num) { return cpu->A[num]; }
@@ -53,6 +55,7 @@ DWORD GetTickCount(void) { return 0; }
 int Keyboard_IsOPT1HeldThroughReset(void) { return 0; }
 int X68000_GetStorageBusMode(void) { return g_bus_mode; }
 int X68000_IsSCSIBootPending(void) { return 0; }
+int X68000_SCSI_IsMounted(int host, int id) { return host == 0 && id >= 0 && id <= 6 && g_mounted[id]; }
 int FDD_IsMounted(int drv) { (void)drv; return 0; }
 void p6logd(const char *fmt, ...) { (void)fmt; }
 
@@ -93,6 +96,7 @@ static void mount(int id, DWORD blocks)
 		b[2] = (BYTE)(lba >> 8);
 		b[3] = (BYTE)lba;
 	}
+	g_mounted[id] = 1;
 }
 
 /* 1 when RAM at adr holds block lba of target id's image. */
@@ -162,6 +166,18 @@ static DWORD datain(DWORD bytes)
 {
 	clear_buf();
 	return iocs(0xA4, 0xA4, 0, bytes, 0, 0, BUF);
+}
+
+static DWORD dataout(DWORD bytes)
+{
+	return iocs(0xA5, 0xA5, 0, bytes, 0, 0, BUF);
+}
+
+static void write10(DWORD lba, DWORD blocks)
+{
+	BYTE cdb[10] = { 0x2A, 0, (BYTE)(lba >> 24), (BYTE)(lba >> 16), (BYTE)(lba >> 8), (BYTE)lba,
+	                 0, (BYTE)(blocks >> 8), (BYTE)blocks, 0 };
+	cmdout(cdb, 10);
 }
 
 static void read10(DWORD lba, DWORD blocks)
@@ -244,6 +260,80 @@ int main(void)
 	CHECK(s_disk_image_buffer[HDD_BUFFER_INDEX(0)][3 * BLOCK] == 0x3C, "the write lands in ID 0's LBA 3");
 	CHECK(SASI_IsDirty(0), "the write dirties slot 0");
 	mount(0, 128);
+
+	/* ---- data disks at IDs 1, 2, 4, 5, 6 (ID n has 32 + 16n blocks); ID 3 empty ---- */
+	for (int id = 1; id <= 6; id++) {
+		if (id != 3) mount(id, 32 + 16 * id);
+	}
+
+	CHECK(iocs(0x20, 0x20, 0, 36, 2, 0, BUF) == 0 && memcmp(g_ram + BUF + 8, "PX68K", 5) == 0,
+	      "INQUIRY on ID 2 answers");
+	CHECK(iocs(0x25, 0x25, 0, 0, 2, 0, BUF) == 0 && be32(BUF) == 63 && be32(BUF + 4) == BLOCK,
+	      "READCAP on ID 2 reports its own 64 blocks");
+	CHECK(iocs(0x25, 0x25, 0, 0, 6, 0, BUF) == 0 && be32(BUF) == 127,
+	      "READCAP on ID 6 reports its own 128 blocks");
+	CHECK(iocs(0x25, 0x25, 0, 0, 0, 0, BUF) == 0 && be32(BUF) == 127,
+	      "READCAP on ID 0 still reports ID 0's 128 blocks");
+	CHECK(iocs(0x29, 0x29, 0, 12, 4, 0, BUF) == 0 &&
+	      g_ram[BUF + 5] == 0 && g_ram[BUF + 6] == 0 && g_ram[BUF + 7] == 96,
+	      "MODESENSE on ID 4 reports its own 96 blocks");
+	CHECK(iocs(0x24, 0x24, 0, 0, 5, 0, 0) == 0, "TESTUNIT on ID 5 is ready");
+	CHECK(iocs(0x20, 0x20, 0, 36, 3, 0, BUF) == NO_DEVICE, "INQUIRY on unmounted ID 3 still finds no device");
+	CHECK(iocs(0x24, 0x24, 0, 0, 3, 0, 0) == NO_DEVICE, "TESTUNIT on unmounted ID 3 still finds no device");
+	CHECK(iocs(0x20, 0x20, 0, 36, 7, 0, BUF) == NO_DEVICE, "INQUIRY on ID 7 (the host) finds no device");
+
+	CHECK(s_read(5, 1, 2) == 0 && ram_holds_block(BUF, 2, 5), "_S_READ d4=2 reads ID 2 LBA 5");
+	CHECK(s_read(5, 1, 0) == 0 && ram_holds_block(BUF, 0, 5), "_S_READ d4=0 reads ID 0 LBA 5");
+	CHECK(s_readext(9, 2, 2) == 0 && ram_holds_block(BUF, 2, 9) && ram_holds_block(BUF + BLOCK, 2, 10),
+	      "_S_READEXT d4=2 reads ID 2 LBA 9-10");
+	CHECK(s_readext(9, 2, 0) == 0 && ram_holds_block(BUF, 0, 9), "_S_READEXT d4=0 reads ID 0 LBA 9");
+	CHECK(s_readext(70, 1, 2) == NO_DEVICE, "_S_READEXT past the end of ID 2 fails");
+	check_id0_heuristics("IDs 1-6 mounted");
+
+	for (int slot = 0; slot < HDD_IMAGE_SLOTS; slot++) SASI_ClearDirtyFlag(slot);
+	memset(g_ram + BUF, 0x5A, BLOCK);
+	CHECK(iocs(0x22, 0x22, 3, 1, 2, 1, BUF) == 0, "_S_WRITE d4=2 succeeds");
+	CHECK(s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(2))][3 * BLOCK] == 0x5A &&
+	      s_disk_image_buffer[HDD_BUFFER_INDEX(0)][3 * BLOCK] == 'B',
+	      "the write lands in ID 2's LBA 3, not ID 0's");
+	CHECK(SASI_IsDirty(SCSI_TARGET_SLOT(2)) && !SASI_IsDirty(0) && !SASI_IsDirty(SCSI_TARGET_SLOT(1)),
+	      "the write dirties ID 2's slot only");
+	SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(2));
+	CHECK(iocs(0x27, 0x27, 4, 1, 5, 1, BUF) == 0 &&
+	      s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(5))][4 * BLOCK] == 0x5A &&
+	      SASI_IsDirty(SCSI_TARGET_SLOT(5)) && !SASI_IsDirty(0),
+	      "_S_WRITEEXT d4=5 writes and dirties ID 5 only");
+
+	CHECK(select_id(2) == 0, "SELECT of ID 2 answers");
+	read10(12, 1);
+	CHECK(datain(BLOCK) == 0 && ram_holds_block(BUF, 2, 12), "READ(10) after SELECT ID 2 reads ID 2 LBA 12");
+	{
+		BYTE cdb[10] = { 0x25 };
+		cmdout(cdb, 10);
+		CHECK(datain(8) == 0 && be32(BUF) == 63, "READ CAPACITY after SELECT ID 2 reports ID 2's last LBA");
+	}
+	for (int slot = 0; slot < HDD_IMAGE_SLOTS; slot++) SASI_ClearDirtyFlag(slot);
+	CHECK(select_id(4) == 0, "SELECT of ID 4 answers");
+	write10(2, 1);
+	memset(g_ram + BUF, 0x4D, BLOCK);
+	dataout(BLOCK);
+	CHECK(s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(4))][2 * BLOCK] == 0x4D &&
+	      SASI_IsDirty(SCSI_TARGET_SLOT(4)) && !SASI_IsDirty(0),
+	      "WRITE(10) after SELECT ID 4 writes and dirties ID 4 only");
+	CHECK(select_id(0) == 0, "SELECT of ID 0 answers");
+	read10(12, 1);
+	CHECK(datain(BLOCK) == 0 && ram_holds_block(BUF, 0, 12), "READ(10) after SELECT ID 0 reads ID 0 LBA 12");
+
+	/* An ejected data disk stops answering. */
+	g_mounted[2] = 0;
+	CHECK(iocs(0x20, 0x20, 0, 36, 2, 0, BUF) == NO_DEVICE, "INQUIRY on ejected ID 2 finds no device");
+	CHECK(s_read(5, 1, 2) == 0 && ram_holds_block(BUF, 0, 5), "_S_READ d4=2 after the eject reads ID 0 as before");
+	g_mounted[2] = 1;
+
+	/* SCSI-U keeps its single target: d4 never selects an image there. */
+	g_bus_mode = 2;
+	CHECK(s_read(5, 1, 2) != 0 && !ram_holds_block(BUF, 2, 5), "SCSI-U: _S_READ d4=2 does not read ID 2's image");
+	g_bus_mode = 1;
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
