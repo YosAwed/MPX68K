@@ -2747,7 +2747,23 @@ void SCSI_CommitDeferredBoot(void)
 //   d1.b = SCSI IOCS コマンド番号
 //   d0.l = ステータス (0 成功, -1 失敗)
 // -----------------------------------------------------------------------
-static int SCSI_IOCSTargetAbsent(BYTE cmd, DWORD d4)
+#define SCSI_NO_TARGET (-1)
+
+// A data disk is mounted at SCSI ID id (1-6). They exist only on the SCSI
+// image bus; SCSI-U keeps its single target.
+static int SCSI_IsDataTarget(DWORD id)
+{
+	return X68000_GetStorageBusMode() == 1 &&
+	       id >= 1 && id <= SCSI_EXTRA_TARGETS && X68000_SCSI_IsMounted(0, (int)id);
+}
+
+// The SCSI ID an IOCS call addresses (d4 by the Human68k convention), or
+// SCSI_NO_TARGET when no device answers there. Probe commands carry a clean
+// ID; without the check every ID answered and FORMAT.X listed IDs 0-6 as the
+// same disk. Transfer commands on the ID 0 boot path put byte, block and LBA
+// hints in d4 (see SCSI_XFER_BLK_* and SCSI_GetTransferLBA), so only a d4 that
+// is exactly a mounted data target's ID leaves ID 0.
+static int SCSI_IOCSTarget(BYTE cmd, DWORD d1, DWORD d4)
 {
 	DWORD id = d4 & 0xffffU;
 #ifdef __APPLE__
@@ -2762,10 +2778,71 @@ static int SCSI_IOCSTargetAbsent(BYTE cmd, DWORD d4)
 	case 0x25:  // _S_READCAP
 	case 0x29:  // _S_MODESENSE
 	case 0x2c:  // _S_REQUEST
-		return (id >= 1 && id <= 7);
+		if (id == 0 || id > 7) {
+			return 0;
+		}
+		return SCSI_IsDataTarget(id) ? (int)id : SCSI_NO_TARGET;
+	case 0x21:  // _S_READ
+	case 0x22:  // _S_WRITE
+	case 0x26:  // _S_READEXT
+	case 0x27:  // _S_WRITEEXT
+		// d1 = $0640 is the packed boot encoding, whose d4 is a block count.
+		if (d1 != 0x00000640U && SCSI_IsDataTarget(d4)) {
+			return (int)d4;
+		}
+		return 0;
 	default:
 		return 0;
 	}
+}
+
+// The target of the low-level command sequence: the one SELECT chose, or
+// ID 0 when it has been ejected since.
+static int SCSI_SelectedTarget(void)
+{
+	return SCSI_IsDataTarget(s_spc_target_id) ? (int)s_spc_target_id : 0;
+}
+
+// _S_READ/_S_WRITE/_S_READEXT/_S_WRITEEXT on data target id as the IOCS
+// defines them: d2 = LBA, d3 = block count, d5 = block length code, a1 =
+// buffer. The ID 0 boot-path register heuristics do not apply.
+static DWORD SCSI_TransferDataTarget(int id, BYTE cmd, DWORD d2, DWORD d3, DWORD d5, DWORD a1)
+{
+	BYTE* img = SCSI_TargetBuf(id);
+	DWORD blockSize = SCSI_GetBlockSizeFromCode(id, d5);
+	DWORD blocks = d3;
+	int isWrite = (cmd == 0x22 || cmd == 0x27);
+	DWORD imageOffset;
+	DWORD transferBytes;
+	DWORD i;
+	char logLine[128];
+
+	if (cmd == 0x21 || cmd == 0x22) {
+		blocks &= 0xff;
+		if (blocks == 0) {
+			blocks = 256;
+		}
+	}
+	if (!SCSI_ResolveTransfer(id, d2, blocks, blockSize, &imageOffset, &transferBytes) ||
+	    !SCSI_IsLinearRamRange(a1, transferBytes)) {
+		return 0xFFFFFFFF;
+	}
+	if (isWrite) {
+		for (i = 0; i < transferBytes; i++) {
+			img[imageOffset + i] = Memory_ReadB(a1 + i);
+		}
+		SASI_SetDirtyFlag(SCSI_TARGET_SLOT(id));
+	} else {
+		for (i = 0; i < transferBytes; i++) {
+			Memory_WriteB(a1 + i, img[imageOffset + i]);
+		}
+	}
+	snprintf(logLine, sizeof(logLine),
+	         "SCSI_XFER_%s id=%d cmd=$%02X lba=%u blocks=%u blockSize=%u",
+	         isWrite ? "WRITE" : "READ", id, (unsigned int)cmd,
+	         (unsigned int)d2, (unsigned int)blocks, (unsigned int)blockSize);
+	SCSI_LogText(logLine);
+	return 0;
 }
 
 static void SCSI_HandleIOCS(BYTE cmd)
@@ -2779,6 +2856,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 	DWORD a1 = C68k_Get_AReg(&C68K, 1);
 	DWORD result = 0xFFFFFFFF;
 	DWORD i;
+	int target;
 	char logLine[192];
 
 
@@ -2788,11 +2866,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 	         (unsigned int)d5, (unsigned int)a1);
 	SCSI_LogText(logLine);
 
-	// The synthetic bus has a single disk at SCSI ID 0.  Probe commands carry
-	// the target ID in d4; without this check every ID answered and FORMAT.X
-	// listed IDs 0-6 as the same disk.  Transfer commands are not filtered
-	// because some callers put byte/block hints in d4 (see SCSI_XFER_BLK_*).
-	if (SCSI_IOCSTargetAbsent(cmd, d4)) {
+	target = SCSI_IOCSTarget(cmd, d1, d4);
+	if (target == SCSI_NO_TARGET) {
 		snprintf(logLine, sizeof(logLine),
 		         "SCSI_IOCS cmd=$%02X d4=%08X -> no device at this ID",
 		         cmd, (unsigned int)d4);
@@ -2840,6 +2915,10 @@ static void SCSI_HandleIOCS(BYTE cmd)
 			DWORD imageOffset;
 			DWORD transferBytes;
 
+				if (target != 0) {
+					result = SCSI_TransferDataTarget(target, cmd, d2, d3, d5, a1);
+					break;
+				}
 				lba = SCSI_GetTransferLBA(cmd, d2, d4);
 				if (blockSize != 0 && s_scsi_partition_byte_offset != 0) {
 					partBaseLba = (DWORD)((unsigned long long)s_scsi_partition_byte_offset /
@@ -3036,6 +3115,10 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		DWORD imageOffset;
 		DWORD transferBytes;
 
+		if (target != 0) {
+			result = SCSI_TransferDataTarget(target, cmd, d2, d3, d5, a1);
+			break;
+		}
 		lba = SCSI_GetTransferLBA(cmd, d2, d4);
 		if (blockSize != 0 && s_scsi_partition_byte_offset != 0) {
 			partBaseLba = (DWORD)((unsigned long long)s_scsi_partition_byte_offset /
@@ -3282,12 +3365,12 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		if (X68000_GetStorageBusMode() == 2) {
 			result = SCSIU_IsConnected() ? 0 : 0xFFFFFFFF;
 		} else {
-			result = (SCSI_TargetBuf(0) != NULL && SCSI_TargetSize(0) > 0) ? 0 : 0xFFFFFFFF;
+			result = (SCSI_TargetBuf(target) != NULL && SCSI_TargetSize(target) > 0) ? 0 : 0xFFFFFFFF;
 		}
 		break;
 
 	case 0x25: {  // _S_READCAP
-		DWORD blockSize = SCSI_GetImageBlockSize(0);
+		DWORD blockSize = SCSI_GetImageBlockSize(target);
 		DWORD dataOffset;
 		DWORD dataSize = 0;
 		DWORD totalBlocks;
@@ -3339,11 +3422,11 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		}
 
 		dataOffset = SCSI_GetIocsDataOffset();
-		if (SCSI_TargetBuf(0) == NULL || SCSI_TargetSize(0) <= 0) {
+		if (SCSI_TargetBuf(target) == NULL || SCSI_TargetSize(target) <= 0) {
 			result = 0xFFFFFFFF;
 			break;
 		}
-		dataSize = (DWORD)SCSI_TargetSize(0);
+		dataSize = (DWORD)SCSI_TargetSize(target);
 		if (dataOffset >= dataSize) {
 			result = 0xFFFFFFFF;
 			break;
@@ -3380,15 +3463,15 @@ static void SCSI_HandleIOCS(BYTE cmd)
 	case 0x29: {  // _S_MODESENSE
 		BYTE modeSense[12];
 		DWORD len = d3 & 0xff;
-		DWORD blockSize = SCSI_GetImageBlockSize(0);
+		DWORD blockSize = SCSI_GetImageBlockSize(target);
 		DWORD dataOffset = SCSI_GetIocsDataOffset();
 		DWORD dataSize = 0;
 		DWORD totalBlocks = 0;
 		DWORD copyLen;
 
 		memset(modeSense, 0, sizeof(modeSense));
-		if (SCSI_TargetBuf(0) != NULL) {
-			dataSize = (DWORD)SCSI_TargetSize(0);
+		if (SCSI_TargetBuf(target) != NULL) {
+			dataSize = (DWORD)SCSI_TargetSize(target);
 			if (dataOffset < dataSize) {
 				dataSize -= dataOffset;
 				totalBlocks = dataSize / blockSize;
@@ -3497,14 +3580,13 @@ static void SCSI_HandleIOCS(BYTE cmd)
 	case 0xA1:  // _S_SELECT: select SCSI target
 	case 0xA2:  // _S_SELECTA: select with ATN
 		// d4 = target ID, d5 = initiator ID.
-		// Only SCSI ID matching our mounted image responds.
-		s_spc_target_id = (BYTE)(d4 & 0x07);
+		s_spc_target_id = (BYTE)target;
 		s_spc_cdb_len = 0;
 		s_spc_cmd_valid = 0;
 		s_spc_status_byte = 0x00;   // GOOD
 		s_spc_message_byte = 0x00;  // Command Complete
 		if ((X68000_GetStorageBusMode() == 2 && SCSIU_IsConnected()) ||
-		    (SCSI_TargetBuf(0) != NULL && SCSI_TargetSize(0) > 0)) {
+		    (SCSI_TargetBuf(target) != NULL && SCSI_TargetSize(target) > 0)) {
 			s_spc_regs[0x09] = 0x01;  // INTS: SEL complete
 			result = 0;
 		} else {
@@ -3537,6 +3619,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		// memory copy (pSCSI DMA-bypass style).
 		DWORD dstAddr = a1 & 0x00FFFFFFU;
 		DWORD xferLen = d3;
+		int t = SCSI_SelectedTarget();
 		result = 0;
 		s_spc_status_byte = 0x00;
 
@@ -3573,10 +3656,10 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					}
 				} else
 #endif
-				if (SCSI_TargetBuf(0) &&
-				    byteOff + copyLen <= (DWORD)SCSI_TargetSize(0)) {
+				if (SCSI_TargetBuf(t) &&
+				    byteOff + copyLen <= (DWORD)SCSI_TargetSize(t)) {
 					for (ri = 0; ri < copyLen; ri++)
-						Memory_WriteB(dstAddr + ri, SCSI_TargetBuf(0)[byteOff + ri]);
+						Memory_WriteB(dstAddr + ri, SCSI_TargetBuf(t)[byteOff + ri]);
 				} else {
 					for (ri = 0; ri < copyLen; ri++)
 						Memory_WriteB(dstAddr + ri, 0x00);
@@ -3611,10 +3694,10 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					}
 				} else
 #endif
-				if (SCSI_TargetBuf(0) &&
-				    byteOff + copyLen <= (DWORD)SCSI_TargetSize(0)) {
+				if (SCSI_TargetBuf(t) &&
+				    byteOff + copyLen <= (DWORD)SCSI_TargetSize(t)) {
 					for (ri = 0; ri < copyLen; ri++)
-						Memory_WriteB(dstAddr + ri, SCSI_TargetBuf(0)[byteOff + ri]);
+						Memory_WriteB(dstAddr + ri, SCSI_TargetBuf(t)[byteOff + ri]);
 				} else {
 					for (ri = 0; ri < copyLen; ri++)
 						Memory_WriteB(dstAddr + ri, 0x00);
@@ -3649,8 +3732,8 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					totalBlocks = lastLBA; /* already 0-based last LBA */
 				} else
 #endif
-				if (SCSI_TargetBuf(0)) {
-					totalBlocks = (DWORD)(SCSI_TargetSize(0) / 512);
+				if (SCSI_TargetBuf(t)) {
+					totalBlocks = (DWORD)(SCSI_TargetSize(t) / 512);
 					if (totalBlocks > 0) totalBlocks--;
 				}
 				cap[0] = (totalBlocks >> 24) & 0xFF;
@@ -3714,6 +3797,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 	case 0xA5: {  // _S_DATAOUT: write data from memory to target
 		DWORD srcAddr = a1 & 0x00FFFFFFU;
 		DWORD xferLen = d3;
+		int t = SCSI_SelectedTarget();
 		result = 0;
 		s_spc_status_byte = 0x00;
 
@@ -3770,13 +3854,13 @@ static void SCSI_HandleIOCS(BYTE cmd)
 					free(tmpW);
 				} else
 #endif
-				if (SCSI_TargetBuf(0) &&
-				    byteOff + byteLen <= (DWORD)SCSI_TargetSize(0)) {
+				if (SCSI_TargetBuf(t) &&
+				    byteOff + byteLen <= (DWORD)SCSI_TargetSize(t)) {
 					DWORD wi;
 					for (wi = 0; wi < byteLen; wi++)
-						SCSI_TargetBuf(0)[byteOff + wi] = Memory_ReadB(srcAddr + wi);
+						SCSI_TargetBuf(t)[byteOff + wi] = Memory_ReadB(srcAddr + wi);
 					if (byteLen > 0) {
-						SASI_SetDirtyFlag(SCSI_TARGET_SLOT(0));  // so the write reaches the image file
+						SASI_SetDirtyFlag(SCSI_TARGET_SLOT(t));  // so the write reaches the image file
 					}
 				}
 			}
