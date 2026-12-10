@@ -570,6 +570,7 @@ public class DiskStateManager {
         }
 
         let fddSuccessCount = successCount
+        let startBusGeneration = GameScene.storageBusTransitionGeneration
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else {
                 DispatchQueue.main.async {
@@ -578,22 +579,67 @@ public class DiskStateManager {
                 return
             }
 
-            let prepared = hddStates.map { ($0, self.prepareHDDRestore($0)) }
-            DispatchQueue.main.async {
-                var finalSuccessCount = fddSuccessCount
-                var finalTotalCount = totalCount
-                for (hddState, preparedRestore) in prepared {
-                    if !self.busAcceptsRestore(hddState) {
-                        preparedRestore?.securityScopedURL?.stopAccessingSecurityScopedResource()
-                        continue
-                    }
-                    finalTotalCount += 1
-                    if let preparedRestore = preparedRestore,
-                       self.mountPreparedHDDRestore(preparedRestore, hddState: hddState) {
-                        finalSuccessCount += 1
+            var finalSuccessCount = fddSuccessCount
+            var finalTotalCount = totalCount
+            var cancelledByBusSwitch = false
+
+            // Stage one image at a time on this worker queue (HD0 first) so
+            // large restores never block the main queue or retain a full second
+            // set of images in memory.
+            for hddState in hddStates {
+                var shouldContinue = true
+                var shouldSkip = false
+                DispatchQueue.main.sync {
+                    if GameScene.storageBusTransitionGeneration != startBusGeneration {
+                        cancelledByBusSwitch = true
+                        shouldContinue = false
+                    } else if !self.busAcceptsRestore(hddState) {
+                        shouldSkip = true
                     }
                 }
+                if !shouldContinue { break }
+                if shouldSkip { continue }
 
+                guard let prepared = self.prepareHDDRestore(hddState) else {
+                    finalTotalCount += 1
+                    continue
+                }
+
+                let staged = self.stageHDDRestore(prepared)
+                DispatchQueue.main.sync {
+                    guard GameScene.storageBusTransitionGeneration == startBusGeneration else {
+                        if let staged = staged {
+                            X68000_FreeHDDStagingBuffer(staged.buffer)
+                        }
+                        prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
+                        cancelledByBusSwitch = true
+                        shouldContinue = false
+                        return
+                    }
+                    if !self.busAcceptsRestore(hddState) {
+                        if let staged = staged {
+                            X68000_FreeHDDStagingBuffer(staged.buffer)
+                        }
+                        prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
+                        return
+                    }
+                    finalTotalCount += 1
+                    if let staged = staged,
+                       self.commitStagedHDDRestore(staged, hddState: hddState) {
+                        finalSuccessCount += 1
+                    } else if staged == nil {
+                        prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
+                    }
+                }
+                if !shouldContinue { break }
+            }
+
+            DispatchQueue.main.async {
+                if cancelledByBusSwitch {
+                    infoLog("Session HDD restore cancelled after storage bus change", category: .fileSystem)
+                    completion?(finalSuccessCount > 0)
+                    return
+                }
                 let success = self.finalizeRestoreState(successCount: finalSuccessCount, totalCount: finalTotalCount)
                 completion?(success)
             }
@@ -673,12 +719,37 @@ public class DiskStateManager {
         return true
     }
     
-    // HDD状態の復元
+    private struct StagedHDDRestore {
+        let prepared: PreparedHDDRestore
+        let buffer: UnsafeMutablePointer<UInt8>
+        let identity: (dev: UInt64, ino: UInt64)?
+    }
+
+    // HDD状態の復元（同期）
     private func restoreHDDState(_ hddState: DiskMountState.HDDState) -> Bool {
         guard let prepared = prepareHDDRestore(hddState) else {
             return false
         }
-        return mountPreparedHDDRestore(prepared, hddState: hddState)
+        guard let staged = stageHDDRestore(prepared) else {
+            prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
+            return false
+        }
+        return commitStagedHDDRestore(staged, hddState: hddState)
+    }
+
+    private func stageHDDRestore(_ prepared: PreparedHDDRestore) -> StagedHDDRestore? {
+        guard let buffer = X68000_AllocHDDStagingBuffer(Int(prepared.fileSize)) else {
+            errorLog("Failed to allocate HDD staging buffer for restore", category: .fileSystem)
+            return nil
+        }
+        do {
+            let identity = try X68Security.streamFileContents(prepared.fileURL, to: buffer, expectedSize: prepared.fileSize)
+            return StagedHDDRestore(prepared: prepared, buffer: buffer, identity: identity)
+        } catch {
+            X68000_FreeHDDStagingBuffer(buffer)
+            errorLog("Failed to stream HDD file for restore: \(error)", category: .fileSystem)
+            return nil
+        }
     }
 
     private func prepareHDDRestore(_ hddState: DiskMountState.HDDState) -> PreparedHDDRestore? {
@@ -707,8 +778,9 @@ public class DiskStateManager {
         }
     }
 
-    private func mountPreparedHDDRestore(_ prepared: PreparedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
-        guard mountPreparedHDDImage(prepared, hddState: hddState) else {
+    private func commitStagedHDDRestore(_ staged: StagedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
+        let prepared = staged.prepared
+        guard commitStagedHDDImage(staged, hddState: hddState) else {
             prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
             return false
         }
@@ -722,61 +794,40 @@ public class DiskStateManager {
         return true
     }
 
-    private func mountPreparedHDDImage(_ prepared: PreparedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
+    private func commitStagedHDDImage(_ staged: StagedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
+        let prepared = staged.prepared
         let owningSlot = X68000_HDDFindOwningSlot(hddState.slot, prepared.filePath)
         if owningSlot >= 0 {
+            X68000_FreeHDDStagingBuffer(staged.buffer)
             warningLog("Refusing duplicate HDD restore for HD\(hddState.slot): \(prepared.filePath) is already mounted in HD\(owningSlot)", category: .fileSystem)
             return false
         }
 
         let extname = URL(fileURLWithPath: prepared.filePath).pathExtension.lowercased()
 
+        let committed = X68000_CommitHDDImage(
+            hddState.slot,
+            staged.buffer,
+            Int(prepared.fileSize),
+            prepared.filePath,
+            staged.identity != nil ? 1 : 0,
+            staged.identity?.dev ?? 0,
+            staged.identity?.ino ?? 0
+        ) != 0
+        guard committed else {
+            X68000_FreeHDDStagingBuffer(staged.buffer)
+            warningLog("Core refused HDD restore commit for HD\(hddState.slot): \(prepared.fileName)", category: .fileSystem)
+            return false
+        }
+
         if let id = DiskMountState.scsiDataTargetID(hddSlot: hddState.slot) {
-            guard let p = X68000_SCSI_GetImageBufferPointer(Int32(id), Int(prepared.fileSize)) else {
-                errorLog("Failed to get SCSI ID \(id) buffer pointer for restore", category: .fileSystem)
-                return false
-            }
-            do {
-                try X68Security.streamFileContents(prepared.fileURL, to: p, expectedSize: prepared.fileSize)
-            } catch {
-                errorLog("Failed to stream SCSI ID \(id) file for restore: \(error)", category: .fileSystem)
-                return false
-            }
             guard X68000_SCSI_Mount(0, Int32(id), prepared.filePath, 0) != 0 else {
+                _ = X68000_SCSI_Eject(0, Int32(id))
                 warningLog("Failed to restore SCSI ID \(id): \(prepared.fileName)", category: .fileSystem)
                 return false
             }
             infoLog("Restored SCSI ID \(id): \(prepared.fileName) (\(prepared.fileSize) bytes)", category: .fileSystem)
             return true
-        }
-
-        guard let staged = X68000_AllocHDDStagingBuffer(Int(prepared.fileSize)) else {
-            errorLog("Failed to allocate HDD staging buffer for restore", category: .fileSystem)
-            return false
-        }
-
-        let identity: (dev: UInt64, ino: UInt64)?
-        do {
-            identity = try X68Security.streamFileContents(prepared.fileURL, to: staged, expectedSize: prepared.fileSize)
-        } catch {
-            X68000_FreeHDDStagingBuffer(staged)
-            errorLog("Failed to stream HDD file for restore: \(error)", category: .fileSystem)
-            return false
-        }
-
-        let committed = X68000_CommitHDDImage(
-            hddState.slot,
-            staged,
-            Int(prepared.fileSize),
-            prepared.filePath,
-            identity != nil ? 1 : 0,
-            identity?.dev ?? 0,
-            identity?.ino ?? 0
-        ) != 0
-        guard committed else {
-            X68000_FreeHDDStagingBuffer(staged)
-            warningLog("Core refused HDD restore commit for HD\(hddState.slot): \(prepared.fileName)", category: .fileSystem)
-            return false
         }
 
         if hddState.slot != 0 {

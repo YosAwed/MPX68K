@@ -463,6 +463,22 @@ int SASI_HDDCommitImage(int slot, BYTE* staged_buffer, long size, const char* pa
 		pthread_mutex_unlock(&s_hdd_save_lock);
 		return 0;
 	}
+	// If the caller reopened the exact same backing file into the same slot
+	// while it had pending writes that were just flushed above, staged_buffer
+	// was read before that flush and holds stale bytes. Keep the live buffer
+	// (which already matches the just-saved file) and free staged_buffer.
+	if (saveRes == SASI_HDD_SAVE_OK &&
+	    s_disk_image_buffer[index] != NULL &&
+	    s_disk_image_buffer_size[index] == size &&
+	    SASI_IdentityMatchesBinding(&s_hdd_bound[slot], has_identity, (dev_t)dev, (ino_t)ino, path)) {
+		free(staged_buffer);
+		strncpy(s_hdd_bound[slot].path, path, MAX_PATH - 1);
+		s_hdd_bound[slot].path[MAX_PATH - 1] = '\0';
+		SASI_RecordBindingIdentity(&s_hdd_bound[slot], path, has_identity, (dev_t)dev, (ino_t)ino);
+		s_hdd_generation[slot]++;
+		pthread_mutex_unlock(&s_hdd_save_lock);
+		return 1;
+	}
 	if (s_disk_image_buffer[index] != NULL) {
 		free(s_disk_image_buffer[index]);
 	}

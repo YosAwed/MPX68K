@@ -1616,15 +1616,17 @@ void X68000_FreeHDDStagingBuffer( BYTE* buffer )
 int X68000_CommitHDDImage( const long slot, BYTE* stagedBuffer, const long size, const char* filename,
                            int hasIdentity, unsigned long long dev, unsigned long long ino )
 {
-	if (slot < 0 || slot >= SASI_HDD_SLOTS || filename == NULL || filename[0] == '\0') {
+	if (slot < 0 || slot >= HDD_IMAGE_SLOTS || filename == NULL || filename[0] == '\0') {
 		return 0;
 	}
 	if (!SASI_HDDCommitImage((int)slot, stagedBuffer, size, filename, hasIdentity, dev, ino)) {
 		printf("X68000_CommitHDDImage: refused mount of \"%s\" in slot %ld\n", filename, slot);
 		return 0;
 	}
-	strncpy(Config.HDImage[slot], filename, MAX_PATH - 1);
-	Config.HDImage[slot][MAX_PATH - 1] = '\0';
+	if (slot < SASI_HDD_SLOTS) {
+		strncpy(Config.HDImage[slot], filename, MAX_PATH - 1);
+		Config.HDImage[slot][MAX_PATH - 1] = '\0';
+	}
 	{
 		char dbg2[256];
 		snprintf(dbg2, sizeof(dbg2), "COMMITHDD slot=%ld SRAM[18]=$%02X file='%.60s' buf=%p size=%ld",
