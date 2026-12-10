@@ -292,7 +292,7 @@ public class DiskStateManager {
     }
     
     // Security-scoped access kept open for restored disks, keyed by "fdd0",
-    // "fdd1" or "hdd". Released when that drive is ejected or remounted.
+    // "fdd1" or "hdd<slot>". Released when that drive is ejected or remounted.
     private var heldSecurityScopes: [String: URL] = [:]
 
     private func holdSecurityScope(_ url: URL, forKey key: String) {
@@ -347,6 +347,7 @@ public class DiskStateManager {
     }
     
     public func recordHDDMount(_ url: URL, slot: Int, bookmarkData: Data? = nil) {
+        releaseSecurityScope(forKey: "hdd\(slot)")
         if let bookmarkData = bookmarkData {
             mountedHDDBookmarks[slot] = bookmarkData
         } else if let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
@@ -363,6 +364,7 @@ public class DiskStateManager {
     }
     
     public func recordHDDEject(slot: Int) {
+        releaseSecurityScope(forKey: "hdd\(slot)")
         mountedHDDBookmarks.removeValue(forKey: slot)
         debugLog("Recorded HDD eject: slot \(slot)", category: .fileSystem)
     }
@@ -656,10 +658,21 @@ public class DiskStateManager {
     }
 
     private func mountPreparedHDDRestore(_ prepared: PreparedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
-        defer {
+        guard mountPreparedHDDImage(prepared, hddState: hddState) else {
             prepared.securityScopedURL?.stopAccessingSecurityScopedResource()
+            return false
         }
+        // As for floppies: the core writes the image back by path, and later
+        // state saves can only bookmark the file while access is held.
+        mountedHDDBookmarks[hddState.slot] = (try? prepared.fileURL.bookmarkData(
+            options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)) ?? hddState.bookmarkData
+        if let scoped = prepared.securityScopedURL {
+            holdSecurityScope(scoped, forKey: "hdd\(hddState.slot)")
+        }
+        return true
+    }
 
+    private func mountPreparedHDDImage(_ prepared: PreparedHDDRestore, hddState: DiskMountState.HDDState) -> Bool {
         let extname = URL(fileURLWithPath: prepared.filePath).pathExtension.lowercased()
 
         guard let p = X68000_GetHDDImageBufferPointer(hddState.slot, Int(prepared.fileSize)) else {
