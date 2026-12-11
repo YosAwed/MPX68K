@@ -74,6 +74,8 @@ unsigned char* X68000_GetCGROMPointer(); // added by Awed 2023/10/7
 unsigned char* X68000_GetIPLROMPointer(); // added by Awed 2023/10/7
 unsigned char* X68000_GetSCSIIPLPointer();
 unsigned char* X68000_GetSASI_IPLROMPointer();
+unsigned char* X68000_GetExtIPLROMPointer();
+void X68000_ClearExtIPLROM();
 
 
 void X68000_Joystick_Set( unsigned char num, unsigned char data);
