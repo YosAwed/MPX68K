@@ -22,12 +22,15 @@ static int DMA_IntCH = 0;
 static int DMA_LastInt = 0;
 static int (*IsReady[4])(void) = { 0, 0, 0, 0 };
 
-#define DMAINT(ch)     if ( DMA[ch].CCR&0x08 )	{ DMA_IntCH |= (1<<ch); IRQH_Int(3, &DMA_Int); }
-#define DMAERR(ch,err) DMA[ch].CER  = err; \
-                       DMA[ch].CSR |= 0x10; \
-                       DMA[ch].CSR &= 0xf7; \
-                       DMA[ch].CCR &= 0x7f; \
-                       DMAINT(ch)
+// どちらも { } で包む。DMAERR は複数の文で、最後が DMAINT の if なので、
+// 「if (...) DMAERR(ch,a) else DMAERR(ch,b)」の else が DMAINT の if に付いていた
+// （割り込み許可 CCR bit3 が落ちていると、条件に関係なく CER が b になる）。
+#define DMAINT(ch)     { if ( DMA[ch].CCR&0x08 )	{ DMA_IntCH |= (1<<ch); IRQH_Int(3, &DMA_Int); } }
+#define DMAERR(ch,err) { DMA[ch].CER  = err; \
+                         DMA[ch].CSR |= 0x10; \
+                         DMA[ch].CSR &= 0xf7; \
+                         DMA[ch].CCR &= 0x7f; \
+                         DMAINT(ch) }
 
 
 static int DMA_DummyIsReady(void)
@@ -160,16 +163,28 @@ fclose(fp);
 				}
 				DMA[ch].CSR |= 0x08;
 				if ( (DMA[ch].OCR&8)/*&&(!DMA[ch].MTC)*/ ) {	// アレイ／リンクアレイチェイン
+					BusErrFlag = 0;
 					DMA[ch].MAR = dma_readmem24_dword(DMA[ch].BAR)&0xffffff;
 					DMA[ch].MTC = dma_readmem24_word(DMA[ch].BAR+4);
 					if (DMA[ch].OCR&4) {
 						DMA[ch].BAR = dma_readmem24_dword(DMA[ch].BAR+6);
 					} else {
 						DMA[ch].BAR += 6;
-						if ( !DMA[ch].BTC ) {			// これもカウントエラー
+					}
+					// 最初のディスクリプタが読めなかった：転送を始めずにベースアドレスのエラーにする
+					// （2つ目以降のディスクリプタと同じ扱い）。フラグを残すと CPU の書き込み側
+					// （cpu_writemem24 の BusErrFlag&2）がバスエラー例外と取り違える
+					if ( BusErrFlag ) {
+						if ( BusErrFlag==1 )
+							DMAERR(ch,0x0b)
+						else
+							DMAERR(ch,0x07)
+						BusErrFlag = 0;
+						break;
+					}
+					if ( !(DMA[ch].OCR&4) && !DMA[ch].BTC ) {	// これもカウントエラー
 						DMAERR(ch,0x0f)
-							break;
-						}
+						break;
 					}
 				}
 				if ( !DMA[ch].MTC ) {					// カウントエラー
