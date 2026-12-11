@@ -106,6 +106,8 @@ static int FrameSkipQueue = 0;
 static int g_storage_bus_mode = 0; // 0 = SASI, 1 = SCSI image, 2 = SCSI-U
 static unsigned char SASI_IPLROM[0x20000] = {0};
 static int SASI_IPLROM_loaded = 0;
+static unsigned char EXT_IPLROM[0x20000] = {0};
+static int EXT_IPLROM_loaded = 0;
 static int s_scsi_ipl_needs_restore = 0;  // set when SASI IPLROM0 overrides IPL
 static BYTE s_sram_sasi[0x4000];          // separate SRAM state for SASI mode
 static int s_sram_sasi_valid = 0;         // 1 = s_sram_sasi has been initialized
@@ -437,7 +439,11 @@ WinX68k_LoadROMs(void)
     extern unsigned char IPLROM_DAT[0x20000]; // modified by Awed (remove const)
     memcpy( &IPL[0x20000], IPLROM_DAT, 0x20000);
 #endif
-    WinX68k_SCSICheck();    // SCSI IPL�ʤ顢$fc0000����SCSI BIOS���֤�
+    if (EXT_IPLROM_loaded) {
+        memcpy(IPL, EXT_IPLROM, 0x20000);
+        p6logd("Extended ROM ($FC0000-$FDFFFF) loaded from unified ROM image\n");
+    } else
+        WinX68k_SCSICheck();    // SCSI IPL�ʤ顢$fc0000����SCSI BIOS���֤�
 
     for (i = 0; i < 0x40000; i += 2) {
         tmp = IPL[i];
@@ -660,10 +666,15 @@ WinX68k_Reset(void)
 			// byte-swapped SASI IPLROM from the previous reset, so byte-
 			// swapping the full 0x40000 would double-swap the first half
 			// and leave $FC0000-$FDFFFF garbled. Refill both halves first.
-			memcpy(IPL,             IPLROM_DAT, 0x20000);
-			memcpy(&IPL[0x20000],   IPLROM_DAT, 0x20000);
-			printf("WinX68k_Reset: step 2: SCSICheck\n");
-			WinX68k_SCSICheck();
+			if (EXT_IPLROM_loaded) {
+				memcpy(IPL,             EXT_IPLROM, 0x20000);
+				memcpy(&IPL[0x20000],   IPLROM_DAT, 0x20000);
+			} else {
+				memcpy(IPL,             IPLROM_DAT, 0x20000);
+				memcpy(&IPL[0x20000],   IPLROM_DAT, 0x20000);
+				printf("WinX68k_Reset: step 2: SCSICheck\n");
+				WinX68k_SCSICheck();
+			}
 			printf("WinX68k_Reset: step 3: byte-swap\n");
 			for (ii = 0; ii < 0x40000; ii += 2) {
 				tmp = IPL[ii]; IPL[ii] = IPL[ii+1]; IPL[ii+1] = tmp;
@@ -710,7 +721,7 @@ WinX68k_Reset(void)
 		// IPLROM0.DAT is a SASI-era ROM that is NOT detected as SCSI IPL.
 		// It keeps $FC0000 intact with native SASI boot code, unlike
 		// IPLROM.DAT which gets replaced by the SCSI BIOS stub.
-		if (SASI_IPLROM_loaded) {
+		if (SASI_IPLROM_loaded && !EXT_IPLROM_loaded) {
 			int ii;
 			BYTE tmp;
 			memcpy(IPL, SASI_IPLROM, 0x20000);
@@ -2037,6 +2048,18 @@ unsigned char* X68000_GetSASI_IPLROMPointer()
     return &SASI_IPLROM[0];
 }
 
+unsigned char* X68000_GetExtIPLROMPointer()
+{
+    EXT_IPLROM_loaded = 1;
+    return &EXT_IPLROM[0];
+}
+
+void X68000_ClearExtIPLROM()
+{
+    EXT_IPLROM_loaded = 0;
+    ZeroMemory(EXT_IPLROM, sizeof(EXT_IPLROM));
+}
+
 /*
  
  */
@@ -2662,13 +2685,14 @@ static void monitor_format_mem(char** cursor, int* remaining)
                     (unsigned int)(BusErrAdr & 0x00ffffffu),
                     (unsigned int)MemByteAccess);
     monitor_appendf(cursor, remaining,
-                    "MEM SRAM boot=%02X signature=%02X %02X %02X %02X sasiIPLLoaded=%d sasiSRAMValid=%d scsiIPLRestore=%d\n",
+                    "MEM SRAM boot=%02X signature=%02X %02X %02X %02X sasiIPLLoaded=%d extIPLLoaded=%d sasiSRAMValid=%d scsiIPLRestore=%d\n",
                     sramBoot,
                     SRAM[0x10 ^ 1],
                     SRAM[0x11 ^ 1],
                     SRAM[0x12 ^ 1],
                     SRAM[0x13 ^ 1],
                     SASI_IPLROM_loaded,
+                    EXT_IPLROM_loaded,
                     s_sram_sasi_valid,
                     s_scsi_ipl_needs_restore);
     monitor_appendf(cursor, remaining,

@@ -973,6 +973,7 @@ class FileSystem {
     private static let legacyDocumentsDirectoryName = "X68000"
 
     weak var gameScene: GameScene?
+    private var cgromLoadedFromUnifiedROM: Bool = false
     
     // Track currently loading disk pairs to prevent duplicate operations (static to work across instances)
     private static var currentlyLoadingPair: String?
@@ -2620,7 +2621,22 @@ class FileSystem {
     }
 
     // MARK: - ROM Management
+    /// Locate XEIJROM.DAT, preferring the same directory as IPLROM.DAT when
+    /// IPLROM.DAT exists, and falling back to the standard ROM search paths.
+    func findXEIJROM() -> URL? {
+        if let iplURL = findFileInDocuments("IPLROM.DAT") {
+            let iplDir = iplURL.deletingLastPathComponent()
+            if let sibling = searchInDirectory(iplDir, filename: XEIJROMImage.filename) {
+                return sibling
+            }
+        }
+        return findFileInDocuments(XEIJROMImage.filename)
+    }
+
     func missingROMFilenames() -> [String] {
+        if findXEIJROM() != nil {
+            return []
+        }
         let required = ["IPLROM.DAT", "CGROM.DAT"]
         return required.filter { findFileInDocuments($0) == nil }
     }
@@ -2654,6 +2670,10 @@ class FileSystem {
     func loadCGROM() -> Bool
     {
         infoLog("==== Load CGROM ====", category: .fileSystem)
+        if cgromLoadedFromUnifiedROM {
+            infoLog("CGROM already loaded from \(XEIJROMImage.filename)", category: .fileSystem)
+            return true
+        }
         guard let url = findFileInDocuments("CGROM.DAT") else {
             errorLog("CRITICAL: CGROM.DAT not found - emulator cannot start", category: .fileSystem)
             return false
@@ -2721,49 +2741,92 @@ class FileSystem {
     func loadIPLROM(selectedStorageBusMode: Int) -> Result<Void, ROMLoadError>
     {
         infoLog("==== Load IPLROM ====", category: .fileSystem)
+        cgromLoadedFromUnifiedROM = false
+        X68000_ClearExtIPLROM()
 
-        guard let url = findFileInDocuments("IPLROM.DAT") else {
-            errorLog("CRITICAL: IPLROM.DAT not found - emulator cannot start", category: .fileSystem)
-            return .failure(.missingFile("IPLROM.DAT"))
-        }
+        if let xeijURL = findXEIJROM() {
+            let name = XEIJROMImage.filename
+            do {
+                let data = try Data(contentsOf: xeijURL)
+                let split: XEIJROMImage.SplitImage
+                switch XEIJROMImage.split(data) {
+                case .success(let image):
+                    split = image
+                case .failure(.wrongSize(let actual)):
+                    let err = ROMLoadError.invalidSize(name, expected: XEIJROMImage.size, actual: actual)
+                    errorLog("\(name) validation failed: \(err.localizedDescription)", category: .fileSystem)
+                    return .failure(err)
+                case .failure(.blank):
+                    let err = ROMLoadError.blankContent(name)
+                    errorLog("\(name) validation failed: \(err.localizedDescription)", category: .fileSystem)
+                    return .failure(err)
+                case .failure(.invalidVectors(let sp, let pc)):
+                    let err = ROMLoadError.invalidXEIJROM(name)
+                    errorLog("\(name) invalid reset vectors (SP=0x\(String(sp, radix: 16)), PC=0x\(String(pc, radix: 16)))", category: .fileSystem)
+                    return .failure(err)
+                }
 
-        do {
-            let data: Data = try Data(contentsOf: url)
-            // 内容検証（サイズ・全同一値・M68K PC ベクタ）
-            if let err = validateIPLROM(data, name: "IPLROM.DAT") {
-                errorLog("IPLROM.DAT validation failed: \(err.localizedDescription)", category: .fileSystem)
-                return .failure(err)
+                guard let cgPtr = X68000_GetCGROMPointer(),
+                      let iplPtr = X68000_GetIPLROMPointer(),
+                      let extPtr = X68000_GetExtIPLROMPointer() else {
+                    X68000_ClearExtIPLROM()
+                    errorLog("Failed to get ROM buffer pointers for \(name)", category: .fileSystem)
+                    return .failure(.blankContent(name))
+                }
+
+                split.cgrom.copyBytes(to: cgPtr, count: XEIJROMImage.cgromSize)
+                split.extROM.copyBytes(to: extPtr, count: XEIJROMImage.extRomSize)
+                split.iplROM.copyBytes(to: iplPtr, count: XEIJROMImage.iplRomSize)
+                cgromLoadedFromUnifiedROM = true
+                infoLog("\(name) loaded successfully from \(xeijURL.path) (\(data.count) bytes, strippedSCSIInROM=\(split.strippedSCSIInROM))", category: .fileSystem)
+            } catch let error as NSError {
+                errorLog("Error loading \(name)", error: error, category: .fileSystem)
+                return .failure(.blankContent(name))
             }
-            if let p = X68000_GetIPLROMPointer() {
-                data.copyBytes(to: p, count: 0x20000)
-                infoLog("IPLROM.DAT loaded successfully (\(data.count) bytes)", category: .fileSystem)
-            } else {
-                errorLog("Failed to get IPLROM pointer", category: .fileSystem)
+        } else {
+            guard let url = findFileInDocuments("IPLROM.DAT") else {
+                errorLog("CRITICAL: IPLROM.DAT not found - emulator cannot start", category: .fileSystem)
+                return .failure(.missingFile("IPLROM.DAT"))
+            }
+
+            do {
+                let data: Data = try Data(contentsOf: url)
+                // 内容検証（サイズ・全同一値・M68K PC ベクタ）
+                if let err = validateIPLROM(data, name: "IPLROM.DAT") {
+                    errorLog("IPLROM.DAT validation failed: \(err.localizedDescription)", category: .fileSystem)
+                    return .failure(err)
+                }
+                if let p = X68000_GetIPLROMPointer() {
+                    data.copyBytes(to: p, count: 0x20000)
+                    infoLog("IPLROM.DAT loaded successfully (\(data.count) bytes)", category: .fileSystem)
+                } else {
+                    errorLog("Failed to get IPLROM pointer", category: .fileSystem)
+                    return .failure(.blankContent("IPLROM.DAT"))
+                }
+            } catch let error as NSError {
+                errorLog("Error loading IPLROM.DAT", error: error, category: .fileSystem)
                 return .failure(.blankContent("IPLROM.DAT"))
             }
-        } catch let error as NSError {
-            errorLog("Error loading IPLROM.DAT", error: error, category: .fileSystem)
-            return .failure(.blankContent("IPLROM.DAT"))
-        }
 
-        // Optional: Load IPLROM0.DAT (SASI-compatible IPL ROM) as secondary.
-        // Used by WinX68k_Reset when bus mode is SASI.
-        // ⚠️ 検証失敗は非致命的。ただし X68000_GetSASI_IPLROMPointer() を
-        //    呼ばないこと（呼ぶと C 側で SASI_IPLROM_loaded=1 が立つ）。
-        if let sasiRomURL = findFileInDocuments("IPLROM0.DAT") {
-            do {
-                let sasiData: Data = try Data(contentsOf: sasiRomURL)
-                if let err = validateIPLROM(sasiData, name: "IPLROM0.DAT") {
-                    warningLog("IPLROM0.DAT 検証失敗。SASIモードでは標準IPLを使用します: \(err.localizedDescription)", category: .fileSystem)
-                    // ポインタは取得しない → SASI_IPLROM_loaded フラグを立てない
-                } else {
-                    if let p = X68000_GetSASI_IPLROMPointer() {
-                        sasiData.copyBytes(to: p, count: 0x20000)
-                        infoLog("IPLROM0.DAT loaded as SASI IPL (\(sasiData.count) bytes)", category: .fileSystem)
+            // Optional: Load IPLROM0.DAT (SASI-compatible IPL ROM) as secondary.
+            // Used by WinX68k_Reset when bus mode is SASI.
+            // ⚠️ 検証失敗は非致命的。ただし X68000_GetSASI_IPLROMPointer() を
+            //    呼ばないこと（呼ぶと C 側で SASI_IPLROM_loaded=1 が立つ）。
+            if let sasiRomURL = findFileInDocuments("IPLROM0.DAT") {
+                do {
+                    let sasiData: Data = try Data(contentsOf: sasiRomURL)
+                    if let err = validateIPLROM(sasiData, name: "IPLROM0.DAT") {
+                        warningLog("IPLROM0.DAT 検証失敗。SASIモードでは標準IPLを使用します: \(err.localizedDescription)", category: .fileSystem)
+                        // ポインタは取得しない → SASI_IPLROM_loaded フラグを立てない
+                    } else {
+                        if let p = X68000_GetSASI_IPLROMPointer() {
+                            sasiData.copyBytes(to: p, count: 0x20000)
+                            infoLog("IPLROM0.DAT loaded as SASI IPL (\(sasiData.count) bytes)", category: .fileSystem)
+                        }
                     }
+                } catch {
+                    debugLog("IPLROM0.DAT not loaded: \(error)", category: .fileSystem)
                 }
-            } catch {
-                debugLog("IPLROM0.DAT not loaded: \(error)", category: .fileSystem)
             }
         }
 

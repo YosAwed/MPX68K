@@ -26,7 +26,8 @@ class X68Security {
     static let expectedROMSizes: [String: Int] = [
         "CGROM.DAT": 768 * 1024,    // 768KB
         "IPLROM.DAT": 128 * 1024,   // 128KB
-        "SCSIEXROM.DAT": 8 * 1024   // 8KB
+        "SCSIEXROM.DAT": 8 * 1024,  // 8KB
+        "XEIJROM.DAT": 1024 * 1024  // 1MB (CGROM + $FC0000-$FDFFFF + IPLROM)
     ]
     
     /// ファイル形式の検証

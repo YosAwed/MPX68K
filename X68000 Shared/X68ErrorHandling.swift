@@ -79,6 +79,7 @@ enum ROMLoadError: LocalizedError {
     case blankContent(String)
     case invalidHeader(String)               // SCSIEXROM: マーカー文字列なし
     case internalSCSIROM(String)             // SCSIEXROM の代わりに内蔵 SCSI ROM(SCSIIN)
+    case invalidXEIJROM(String)              // XEIJROM: リセットベクタ不正
 
     var errorDescription: String? {
         switch self {
@@ -92,6 +93,8 @@ enum ROMLoadError: LocalizedError {
             return "\(name) は有効な SCSI 拡張 ROM ではありません。\n$EA0044 に識別文字列 \"SCSIEX\" がありません。CZ-6BS1 の ROM を使用してください。"
         case .internalSCSIROM(let name):
             return "\(name) は本体内蔵 SCSI 用の ROM(SCSIIN)です。\n外付け SCSI ボード CZ-6BS1 の ROM(SCSIEX)を使用してください。"
+        case .invalidXEIJROM(let name):
+            return "\(name) は有効な XEiJ 統合 ROM イメージではありません。\n正しい 1MB の XEIJROM.DAT を配置するか、ファイルを削除して標準の IPLROM.DAT を使用してください。"
         }
     }
 }
