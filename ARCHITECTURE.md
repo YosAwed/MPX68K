@@ -130,9 +130,9 @@ graph TD
     end
     
     subgraph "File Types"
-        ROM[ROM Files<br/>CGROM.DAT, IPLROM.DAT]
+        ROM[ROM Files<br/>CGROM.DAT, IPLROM.DAT, XEIJROM.DAT]
         Floppy[Floppy Images<br/>.dim, .xdf, .2hd, .d88]
-        HDD[Hard Disk Images<br/>.hdf, .hdm]
+        HDD[Hard Disk Images<br/>.hdf, .hdm, .hds]
         SaveData[Save Data<br/>SRAM.DAT]
     end
     
