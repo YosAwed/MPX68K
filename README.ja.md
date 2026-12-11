@@ -27,8 +27,8 @@ MPX68K は、C で書かれた低レベルのエミュレーションコード�
 
 ### ストレージ
 - **2 台の FDD**: ドライブ 0 とドライブ 1 を個別に管理。ドライブごとに書き込み禁止を設定できます。ホスト側で書き込めないイメージファイルは読み取り専用でマウントします
-- **SASI ハードディスク**: 本体内蔵の SASI HDD からの起動
-- **SCSI ハードディスク**: 外付け CZ-6BS1 互換の SCSI 起動。バスは実行中に切替可能。Human68k のツール（`FORMAT.X`、`SWITCH.X`、`HDID.X`）がボードを認識します
+- **SASI ハードディスク**: 本体内蔵の SASI HDD からの起動に加え、**HDD → SASI Drives** で HD0〜HD14 にそれぞれ独立したイメージをマウント可能
+- **SCSI ハードディスク**: 外付け CZ-6BS1 互換の SCSI 起動（ID 0）と、**HDD → SCSI Devices** による ID 1〜6 のデータディスク増設に対応。バスは実行中に切替可能で、Human68k のツール（`FORMAT.X`、`SWITCH.X`、`HDID.X`）がボードを認識します
 - **SCSI-U（すかじーUくん）**: SCSI-U USB アダプタ経由で実機の SCSI デバイスを使用
 - **ふろっぴU君（FLOPPY Ukun）**: TNB製作所の USB FDC ユニット「ふろっぴU君」経由で、実物の 5 インチフロッピーディスクを読み書き
 - **HDD イメージ作成**: 空の SASI（`.hdf`）または SCSI（`.hds`、100 MB / 250 MB / 500 MB / 1 GB）イメージをアプリから作成し、Human68k 上の `FORMAT.X` で初期化
@@ -77,10 +77,13 @@ X68000 実機から次の ROM ファイルを用意します。
 
 | ファイル | 内容 | サイズ | 必須 |
 |------|-------------|------|----------|
-| `CGROM.DAT` | キャラクタジェネレータ ROM | 768KB | 必須 |
-| `IPLROM.DAT` | IPL ROM | 128KB | 必須 |
+| `CGROM.DAT` | キャラクタジェネレータ ROM | 768KB | 必須（`XEIJROM.DAT` がある場合は不要） |
+| `IPLROM.DAT` | IPL ROM | 128KB | 必須（`XEIJROM.DAT` がある場合は不要） |
+| `XEIJROM.DAT` | XEiJ 統合 ROM イメージ（`$F00000-$FFFFFF`、CGROM・`$FC0000-$FDFFFF`・IPLROM を内包） | 1MB | 任意（配置時は `IPLROM.DAT` / `CGROM.DAT` より優先） |
 | `IPLROM0.DAT` | SASI 時代の IPL ROM（Storage Bus Mode = SASI のとき使用） | 128KB | 任意 |
 | `SCSIEXROM.DAT` | 外付け SCSI ROM（CZ-6BS1 互換、Storage Bus Mode = SCSI のとき使用） | 8KB | 任意（本来の SCSI 起動には必要） |
+
+> **`XEIJROM.DAT` について**: 有効な 1MB の `XEIJROM.DAT` を `IPLROM.DAT` と同じフォルダ（または ROM フォルダ単体）に置くと、`IPLROM.DAT` / `CGROM.DAT` より優先して読み込まれ、`$FC2000-$FDFFFF`（ROM Human / ROM FLOAT / ROM Debugger）も利用できます。`$FC0000-$FC1FFF` に内蔵 SCSI ROM（`SCSIINROM`）が含まれている場合は、MPX68K の SASI マザーボード構成で `XEiJ IPLROM 1.6` が正常起動するよう先頭 8KB のみ自動で `$FF` マスクされます。
 
 > **SCSI ROM の種類について**: 対応しているのは*外付け* SCSI ROM（`SCSIEXROM.DAT`、"SCSIEX" タイプ）だけです。内蔵 SCSI ROM（`SCSIINROM.DAT`、"SCSIIN" タイプ）は IOCS テーブルの配置が異なるため動作しません。
 
@@ -91,8 +94,9 @@ ROM ファイルはサンドボックス内の Documents フォルダに置き�
 ```
 ~/Library/Containers/NANKIN.X68000/Data/Documents/X68000/
 ├── README.txt          (初回起動時に自動生成)
-├── CGROM.DAT           (必須)
-├── IPLROM.DAT          (必須)
+├── CGROM.DAT           (必須・XEIJROM.DAT がある場合は不要)
+├── IPLROM.DAT          (必須・XEIJROM.DAT がある場合は不要)
+├── XEIJROM.DAT         (任意 — 1MB XEiJ 統合 ROM、優先読み込み)
 ├── IPLROM0.DAT         (任意 — SASI 用 IPL)
 └── SCSIEXROM.DAT       (任意 — 外付け SCSI ROM)
 ```
@@ -152,11 +156,12 @@ Xcode での署名に Apple Developer アカウントが必要です。
 - **FLOPPY Ukun → Test Connection**: ユニットの 2 つの USB シリアルポートを開いて識別できるか確認
 
 #### HDD メニュー
-- **Open Hard Disk…** / **Eject Hard Disk**: HDD イメージをマウント・取り外し
-- **Create Empty HDD…**: 空の `.hdf` イメージを作成（あとで Human68k 上の `FORMAT.X` で初期化）
-- **Save HDD**（⇧⌘S）: 現在の HDD の状態を保存
+- **Open Hard Disk…** / **Eject Hard Disk**: HD0 の HDD イメージをマウント・取り外し（ドラッグ＆ドロップにも対応）
+- **SASI Drives → HD0–HD14 → Open… / Eject**: SASI バス接続時に各スロット（`slot = ID × 2 + unit`）へ個別のイメージをマウント・取り外し。Human68k で HD1〜HD14 を使うには SRAM（`$ED005A`、`SWITCH.X` 等）で SASI HDD 台数を増やす必要があります
+- **Create Empty HDD…**: HD0 用の空の `.hdf` イメージを作成（あとで Human68k 上の `FORMAT.X` で初期化）
+- **Save HDD**（⇧⌘S）: マウント中のすべての HDD スロットの未保存書き込みをファイルへ書き戻し
 - **Storage Bus Mode → SASI / SCSI / SCSI-U**: ハードディスクのバスを実行中に切替
-- **SCSI Devices → Open SCSI (ID 0)… / Eject SCSI (ID 0)**: 外付け SCSI デバイスの管理
+- **SCSI Devices → Open SCSI (ID 0–6)… / Eject SCSI (ID 0–6)**: 外付け SCSI 起動ディスク（ID 0）およびデータディスク（ID 1〜6）の管理
 - **SCSI Devices → Create Empty SCSI HDD…**: 空の `.hds` イメージ（100 MB〜1 GB）を作成し、SCSI ID 0 としてマウントしてリセット。空のイメージのときはフロッピーから起動するので、そこで `FORMAT.X` を実行できます
 - **SCSI-U Device → Connect SCSI-U / Disconnect SCSI-U**: SCSI-U USB アダプタに接続・切断。ステータス行に接続状態が表示されます
 
@@ -333,7 +338,7 @@ OK
 ハードディスクイメージは、フロッピーよりアクセスが速く容量も大きくなります。
 HDD イメージはこのアプリで作成できますが、エミュレータ上の Human68k で `FORMAT.X` を実行して初期化する必要があります。
 
-1. **HDD イメージの読み込み**: **HDD → Open Hard Disk...** メニューを使うか、`.hdf` / `.hds` ファイルをドラッグします（SCSI イメージは **HDD → SCSI Devices → Open SCSI (ID 0)…** からも開けます）
+1. **HDD イメージの読み込み**: **HDD → Open Hard Disk...** メニューを使うか、`.hdf` / `.hds` ファイルをドラッグして HD0 にマウントします。SASI バスでは **HDD → SASI Drives** で HD0〜HD14 にそれぞれ別のイメージをマウントできます（増設ドライブを Human68k に認識させるには `SWITCH.X` で SASI HD 台数を設定してください）。SCSI イメージは **HDD → SCSI Devices → Open SCSI (ID 0–6)…** からも開けます
 2. **速度**: 大きなアプリケーションの読み込みが大幅に速くなります
 3. **容量**: 大規模なソフトウェア一式も入る大きなイメージに対応します
 4. **保存**: **HDD → Save HDD**（⇧⌘S）で、メモリ上の HDD イメージをディスクに書き戻します
@@ -407,6 +412,16 @@ MPX68K は、Swift の UI フレームワークと C/C++ の低レベルなエ�
 図を含む詳しいアーキテクチャの説明は [ARCHITECTURE.md](ARCHITECTURE.md)（英語）を参照してください。
 
 ## 更新履歴
+
+### バージョン 4.10
+- **1MB 統合 ROM（`XEIJROM.DAT`）対応**: `IPLROM.DAT` と同じフォルダ（または ROM フォルダ単体）に `XEIJROM.DAT` がある場合に優先して読み込み、CGROM・`$FC0000-$FDFFFF` 拡張 ROM・IPLROM を展開。SASI マザーボード構成で `XEiJ IPLROM 1.6` が正常起動するよう `$FC0000-$FC1FFF` の `SCSIINROM` 自動マスクにも対応
+- **SASI マルチ HDD（HD0〜HD14）**: **HDD → SASI Drives** から HD0〜HD14 に個別の `.hdf` イメージをマウント・保存・取り外し可能に。スロット単位の状態永続化と重複マウント防止を追加
+- **SCSI マルチターゲット（ID 0〜6）**: **HDD → SCSI Devices** から起動ディスク（ID 0）に加えて ID 1〜6 へデータ用 `.hds` イメージをマウント可能に（ブロックドライバの複数ユニット対応と状態永続化）
+- **DMAC バスエラー報告の改善**: ソース側および先頭ディスクリプタでのバスエラー見落としと、`DMAERR` / `DMAINT` のエラーコード選択不具合を修正
+- **マウス（ダブルクリック・右クリック / `VS.X`）の改善**: マウスキャプチャ時のボタン遷移間隔を 6 フレーム（約 100 ms）から 2 フレーム（約 33 ms）へ短縮し、IOCS `_MS_OFFTM` / `_MS_ONTM` の制限時間内に確実に届くように修正。あわせて **Original Mouse SCC (Compat)** 有効時にも RTS 立ち上がりで必ず 3 バイト応答するよう修正し、IPLROM 側の受信タイムアウト硬直によるクリック欠落を解消
+
+### バージョン 4.9
+- **68000 バスエラーの厳密化**: バスエラー発生命令の残りバスサイクルをすべて中断するように修正（スプライト未デコード領域や 2 枚目 MIDI ボード検出時に RAM やレジスタへ書き込みが漏れる問題を解消）
 
 ### バージョン 4.8
 - **ふろっぴU君**: TNB製作所のふろっぴU君で実物のフロッピードライブを使用（XEiJ+t の FUK.java を作者の許可を得て移植）

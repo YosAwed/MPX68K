@@ -1332,28 +1332,25 @@ void FASTCALL SCC_Write(DWORD adr, BYTE data)
                            data, rtsRising, SCC_DatNum, g_mouse_q_cnt, g_scc_mouse_compat_mode);
                 }
                 if (g_scc_mouse_compat_mode) {
-                    // Strict original behavior: require RX enabled and no pending data
+                    // Original X68000 / px68k mouse protocol: always reply with a
+                    // 3-byte packet on every RTS rising edge when RX is enabled and
+                    // no packet is pending. Skipping unchanged packets leaves the
+                    // IPLROM mouse receiver waiting for a timeout (~60-100ms) with
+                    // RTS held high, dropping clicks (double-click / right-click).
                     int rxEnabled = (SCC_RegsB[3] & 0x01) != 0;
                     if (rtsRising && rxEnabled && (!SCC_DatNum)) {
                         Mouse_SetData();
-                        // In compat mode, publish packet if there's any change (movement or button)
-                        if (MouseSt != g_last_pub_st || MouseX != g_last_pub_x || MouseY != g_last_pub_y) {
-                            SCC_DatNum = 3;
-                            SCC_Dat[2] = MouseSt;
-                            SCC_Dat[1] = (BYTE)MouseX;
-                            SCC_Dat[0] = (BYTE)MouseY;
-                            g_last_pub_st = MouseSt;
-                            g_last_pub_x = MouseX;
-                            g_last_pub_y = MouseY;
-                            if (g_scc_trace || g_scc_edgelog) {
-                                printf("[scc.c] PUBLISH t=%lld st=0x%02X x=%d y=%d\n", scc_now_ms(), MouseSt, MouseX, MouseY);
-                            }
-                            SCC_IntCheck();
-                        } else {
-                            if (g_scc_trace || g_scc_edgelog) {
-                                printf("[scc.c] PUBLISH skip (no change) t=%lld st=0x%02X x=%d y=%d\n", scc_now_ms(), MouseSt, MouseX, MouseY);
-                            }
+                        SCC_DatNum = 3;
+                        SCC_Dat[2] = MouseSt;
+                        SCC_Dat[1] = (BYTE)MouseX;
+                        SCC_Dat[0] = (BYTE)MouseY;
+                        g_last_pub_st = MouseSt;
+                        g_last_pub_x = MouseX;
+                        g_last_pub_y = MouseY;
+                        if (g_scc_trace || g_scc_edgelog) {
+                            printf("[scc.c] PUBLISH t=%lld st=0x%02X x=%d y=%d\n", scc_now_ms(), MouseSt, MouseX, MouseY);
                         }
+                        SCC_IntCheck();
                     }
                 } else {
                     // Enhanced behavior with edge queue

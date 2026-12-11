@@ -25,8 +25,8 @@ MPX68K provides authentic Sharp X68000 emulation with modern Swift UI frameworks
 
 ### Storage
 - **Dual FDD Drives**: Independent management of Drive 0 and Drive 1, with per-drive write-protect; image files the host won't let MPX68K write are mounted read-only
-- **SASI Hard Disk**: Classic internal SASI HDD boot
-- **SCSI Hard Disk**: External CZ-6BS1 compatible SCSI boot with runtime bus switching; Human68k tools (`FORMAT.X`, `SWITCH.X`, `HDID.X`) detect the board
+- **SASI Hard Disk**: Classic internal SASI HDD boot, with independent image mounts across HD0–HD14 (**HDD → SASI Drives**)
+- **SCSI Hard Disk**: External CZ-6BS1 compatible SCSI boot (ID 0) plus additional data disks on IDs 1–6 (**HDD → SCSI Devices**), with runtime bus switching; Human68k tools (`FORMAT.X`, `SWITCH.X`, `HDID.X`) detect the board
 - **SCSI-U (すかじーUくん)**: Use a physical SCSI device through the SCSI-U USB adapter
 - **FLOPPY Ukun**: Read and write real 5-inch floppy disks through TNB製作所's FLOPPY Ukun (ふろっぴU君) USB FDC unit
 - **HDD Authoring**: Create empty SASI (`.hdf`) or SCSI (`.hds`, 100 MB / 250 MB / 500 MB / 1 GB) images directly from the app, then format with `FORMAT.X` under Human68k
@@ -75,10 +75,13 @@ You need the following ROM files from an original X68000 system:
 
 | File | Description | Size | Required |
 |------|-------------|------|----------|
-| `CGROM.DAT` | Character Generator ROM | 768KB | Yes |
-| `IPLROM.DAT` | Initial Program Loader ROM | 128KB | Yes |
+| `CGROM.DAT` | Character Generator ROM | 768KB | Yes (unless `XEIJROM.DAT` is present) |
+| `IPLROM.DAT` | Initial Program Loader ROM | 128KB | Yes (unless `XEIJROM.DAT` is present) |
+| `XEIJROM.DAT` | Unified XEiJ ROM image (`$F00000-$FFFFFF`, includes CGROM, `$FC0000-$FDFFFF`, and IPLROM) | 1MB | Optional (preferred over `IPLROM.DAT` / `CGROM.DAT` when present) |
 | `IPLROM0.DAT` | SASI-era IPL ROM (used when Storage Bus Mode = SASI) | 128KB | Optional |
 | `SCSIEXROM.DAT` | External SCSI ROM (CZ-6BS1 compatible, used when Storage Bus Mode = SCSI) | 8KB | Optional (required for authentic SCSI boot) |
+
+> **Note on `XEIJROM.DAT`**: If a valid 1MB `XEIJROM.DAT` is placed in the same folder as `IPLROM.DAT` (or standalone in the ROM folder), MPX68K uses it in preference to `IPLROM.DAT` and `CGROM.DAT`, mapping `$FC2000-$FDFFFF` (ROM Human / ROM FLOAT / ROM Debugger) as well. If the image contains a built-in `SCSIINROM` at `$FC0000-$FC1FFF`, that 8KB window is automatically masked to `$FF` so `XEiJ IPLROM 1.6` boots cleanly on MPX68K's SASI motherboard.
 
 > **Note on SCSI ROM variants**: Only the *external* SCSI ROM (`SCSIEXROM.DAT`, "SCSIEX" type) is supported. The internal SCSI ROM (`SCSIINROM.DAT`, "SCSIIN" type) has an incompatible IOCS table layout and will not work.
 
@@ -89,8 +92,9 @@ Place the ROM files in the sandboxed Documents folder:
 ```
 ~/Library/Containers/NANKIN.X68000/Data/Documents/X68000/
 ├── README.txt          (auto-generated on first launch)
-├── CGROM.DAT           (required)
-├── IPLROM.DAT          (required)
+├── CGROM.DAT           (required unless XEIJROM.DAT is present)
+├── IPLROM.DAT          (required unless XEIJROM.DAT is present)
+├── XEIJROM.DAT         (optional — 1MB unified XEiJ ROM, takes priority)
 ├── IPLROM0.DAT         (optional — SASI IPL)
 └── SCSIEXROM.DAT       (optional — external SCSI ROM)
 ```
@@ -160,7 +164,7 @@ Normal disk swaps after startup do not trigger this reset.
 - **Create Empty HDD…**: Generate a new empty `.hdf` image on HD0 (format later with `FORMAT.X` under Human68k)
 - **Save HDD** (⇧⌘S): Flush pending writes across all mounted HDD slots back to their image files
 - **Storage Bus Mode → SASI / SCSI / SCSI-U**: Switch the hard disk bus at runtime
-- **SCSI Devices → Open SCSI (ID 0)… / Eject SCSI (ID 0)**: Manage the external SCSI device
+- **SCSI Devices → Open SCSI (ID 0–6)… / Eject SCSI (ID 0–6)**: Manage the external SCSI boot disk (ID 0) and additional data disks (IDs 1–6)
 - **SCSI Devices → Create Empty SCSI HDD…**: Create a blank `.hds` image (100 MB – 1 GB), mount it as SCSI ID 0 and reset. A blank image boots from floppy so you can run `FORMAT.X` on it
 - **SCSI-U Device → Connect SCSI-U / Disconnect SCSI-U**: Connect to the SCSI-U USB adapter; the status line shows the connection state
 
@@ -428,6 +432,16 @@ MPX68K uses a multi-layered architecture that bridges modern Swift UI frameworks
 For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Recent Updates
+
+### Version 4.10
+- **Unified `XEIJROM.DAT` Support**: Automatically loads a 1MB XEiJ unified ROM image (`$F00000-$FFFFFF`) when placed alongside `IPLROM.DAT` (or standalone in the ROM folder), mapping CGROM, `$FC0000-$FDFFFF` extended ROM, and IPLROM, with automatic `$FC0000-$FC1FFF` `SCSIINROM` masking for SASI motherboard compatibility
+- **SASI Multi-HDD (HD0–HD14)**: Mount, save, and eject independent `.hdf` images across SASI slots HD0–HD14 via **HDD → SASI Drives**, with per-slot persistence and duplicate-mount protection
+- **SCSI Multi-Target (ID 0–6)**: Mount separate `.hds` data disks on SCSI IDs 1–6 alongside the ID 0 boot disk via **HDD → SCSI Devices**, exposed as additional block units with per-target persistence
+- **DMAC Bus Error Reporting**: Report source and first-descriptor bus errors cleanly and fix `DMAERR` / `DMAINT` error-code selection
+- **Mouse Double-Click & Right-Click (`VS.X`)**: Shortened capture-mode button edge hold from 6 frames (~100 ms) to 2 frames (~33 ms) so clicks stay within IOCS `_MS_OFFTM` / `_MS_ONTM` timeouts, and made **Original Mouse SCC (Compat)** always reply to RTS rising edges so the IPLROM mouse receiver no longer stalls in timeout and drops clicks
+
+### Version 4.9
+- **68000 Bus Error Precision**: Aborts every remaining bus cycle of a faulting instruction (sprite controller undecoded CRT modes and second MIDI board probe) so partial writes no longer leak to RAM or registers
 
 ### Version 4.8
 - **FLOPPY Ukun**: Use real floppy drives through TNB製作所's FLOPPY Ukun (FUK.java from XEiJ+t, ported with permission)

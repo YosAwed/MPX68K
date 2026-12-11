@@ -54,11 +54,13 @@ class X68MouseController
     private var lastClickState: [Int: Bool] = [:] // Track last state for each button
     private var pendingRelease: Set<Int> = []
     private var holdUntilFrame: [Int: Int] = [:]
-    // Target click cadence ~100ms
-    private let targetClickInterval: TimeInterval = 0.10
-    private let minimumHoldFrames: Int = 6 // ~60Hz => ~100ms
-    private let minimumHoldSeconds: TimeInterval = 0.10
-    private let minimumHoldFramesCaptureLeft: Int = 6
+    // Target click cadence ~33ms (2 frames @ 60Hz): long enough for SCC mouse
+    // polling (~1 frame) to sample every transition while staying well inside
+    // IOCS _MS_OFFTM / _MS_ONTM double-click and right-click windows (e.g. VS.X).
+    private let targetClickInterval: TimeInterval = 0.033
+    private let minimumHoldFrames: Int = 2 // ~60Hz => ~33ms
+    private let minimumHoldSeconds: TimeInterval = 0.033
+    private let minimumHoldFramesCaptureLeft: Int = 2
     private var lastPressTime: [Int: TimeInterval] = [:]
     private let pressDebounceInterval: TimeInterval = 0.10
     private var lastReleaseTime: [Int: TimeInterval] = [:]
@@ -138,7 +140,7 @@ class X68MouseController
         
         // No hold: current_button_state comes directly from button_state
         
-        // Frame-locked edge scheduler: apply at most one toggle per button per 6 frames (~100ms)
+        // Frame-locked edge scheduler: apply at most one toggle per button per minimumHoldFrames (~33ms)
         for b in [0, 1] {
             let queued = edgeQueueCount[b] ?? 0
             if queued > 0 {
@@ -415,16 +417,17 @@ class X68MouseController
         if lastState == pressed { return }
         clickProcessing.insert(type)
         defer { clickProcessing.remove(type) }
-        lastClickState[type] = pressed
         let now = Date().timeIntervalSince1970
         // Short debounce
         let debounce: TimeInterval = 0.02
         if pressed {
             if let lp = lastPressTime[type], now - lp < debounce { return }
             lastPressTime[type] = now
+            lastClickState[type] = true
             button_state |= (1<<type)
         } else {
             lastReleaseTime[type] = now
+            lastClickState[type] = false
             button_state &= ~(1<<type)
         }
         sendDirectUpdate()
