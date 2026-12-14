@@ -1,5 +1,6 @@
 test_adpcm
 test_c68k_buserr
+test_c68k_illegal
 test_crtc_timing
 test_dc_block
 test_disk_d88
