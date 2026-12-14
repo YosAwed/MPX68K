@@ -381,6 +381,12 @@ SwitchTable:
     #include "c68k_opE.inc"
     #include "c68k_opF.inc"
 #ifdef C68K_NO_JUMP_TABLE
+    default:
+        // No case above means it is not a 68000 instruction (MOVEC, MOVE from
+        // CCR, BKPT...). The 68000 takes the illegal instruction exception, and
+        // IPL ROMs tell a 68000 from a 68010 by it (XEiJ IPLROM 1.6 tries MOVEC).
+        Opcode = 0x4AFC;
+        goto SwitchTable;
     }
 #endif
 
