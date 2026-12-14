@@ -438,6 +438,7 @@ For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARC
 - **SASI Multi-HDD (HD0–HD14)**: Mount, save, and eject independent `.hdf` images across SASI slots HD0–HD14 via **HDD → SASI Drives**, with per-slot persistence and duplicate-mount protection
 - **SCSI Multi-Target (ID 0–6)**: Mount separate `.hds` data disks on SCSI IDs 1–6 alongside the ID 0 boot disk via **HDD → SCSI Devices**, exposed as additional block units with per-target persistence
 - **DMAC Bus Error Reporting**: Report source and first-descriptor bus errors cleanly and fix `DMAERR` / `DMAINT` error-code selection
+- **Illegal Instruction Exception (build 959)**: Opcodes the 68000 does not have (MOVEC, MOVE from CCR, BKPT and other 68010+ instructions) now take the illegal instruction exception instead of running as no-ops, so XEiJ IPLROM 1.6 detects an MC68000 and Human68k 3.02 boots from `XEIJROM.DAT`
 - **Mouse Double-Click & Right-Click (`VS.X`)**: Shortened capture-mode button edge hold from 6 frames (~100 ms) to 2 frames (~33 ms) so clicks stay within IOCS `_MS_OFFTM` / `_MS_ONTM` timeouts, and made **Original Mouse SCC (Compat)** always reply to RTS rising edges so the IPLROM mouse receiver no longer stalls in timeout and drops clicks
 
 ### Version 4.9
