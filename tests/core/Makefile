@@ -13,7 +13,7 @@ CFLAGS += -Wall -g $(SAN) \
 
 # Test binaries are phony so edits to the (space-containing) core source
 # paths always trigger a rebuild; the builds are cheap.
-.PHONY: all run clean test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep singlestep
+.PHONY: all run clean test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep singlestep
 
 all: run
 
@@ -94,6 +94,10 @@ test_c68k_buserr:
 	$(CC) $(CFLAGS) -w -DC68K_NO_JUMP_TABLE -DHAVE_C68K -o $@ test_c68k_buserr.c \
 		"$(PX68K)/m68000/c68k/c68k.c" "$(PX68K)/m68000/c68k/c68kexec.c"
 
+test_c68k_illegal:
+	$(CC) $(CFLAGS) -w -DC68K_NO_JUMP_TABLE -DHAVE_C68K -o $@ test_c68k_illegal.c \
+		"$(PX68K)/m68000/c68k/c68k.c" "$(PX68K)/m68000/c68k/c68kexec.c"
+
 # The real memory map (mem_wrap.c) and DMAC (dmac.c) on the 68000 core, every
 # other device but the sprite controller stubbed.
 test_sprite_decode:
@@ -117,7 +121,7 @@ test_c68k_singlestep:
 singlestep: test_c68k_singlestep
 	./test_c68k_singlestep "$(SST)"/*.json.gz
 
-run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold
+run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold
 	./test_disk_d88
 	./test_crtc_timing
 	./test_mfp_hsync
@@ -136,6 +140,7 @@ run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp tes
 	./test_sysport
 	./test_scc_rs232c
 	./test_c68k_buserr
+	./test_c68k_illegal
 	./test_sprite_decode
 	./test_c68k_ops
 	./test_fuk
@@ -143,4 +148,4 @@ run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp tes
 	./test_keyboard_reset_hold
 
 clean:
-	rm -f test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep _test_image.d88
+	rm -f test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep _test_image.d88
