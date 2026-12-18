@@ -563,6 +563,97 @@ static void check_block_driver_two_units(void)
 	g_mounted[4] = 0;
 }
 
+/* ---- X68SCSI1 header: the block count at +$0A ----
+ * Human68k's FORMAT.X stores the disk's block count at +$0A in 512-byte
+ * units. SxSI stores it in 1024-byte units, so on an SxSI disk the value is
+ * half the 512-byte block count. Both put 512 at +$08 and the partition table
+ * at LBA 4 ($800). Capacity and range checks come from the image size, so
+ * every block of either disk stays reachable: nothing may use +$0A as the
+ * disk's size, or an SxSI disk loses its second half. */
+#define HDR_DISK_BLOCKS 256   /* 128 KB of 512-byte blocks */
+
+/* mount() with a sector 0 header: signature sig8, 512 at +$08, hdrBlocks at
+ * +$0A, and a partition table signature at LBA 4. */
+static void mount_with_header(int id, const char *sig8, DWORD hdrBlocks)
+{
+	BYTE *img;
+
+	mount(id, HDR_DISK_BLOCKS);
+	img = s_disk_image_buffer[HDD_BUFFER_INDEX(SCSI_TARGET_SLOT(id))];
+	memset(img, 0, BLOCK);
+	memcpy(img, sig8, 8);
+	put_be16(img + 8, BLOCK);
+	put_be32(img + 0x0A, hdrBlocks);
+	memset(img + 4 * BLOCK, 0, BLOCK);
+	memcpy(img + 4 * BLOCK, "X68K", 4);
+	SASI_ClearDirtyFlag(SCSI_TARGET_SLOT(id));
+}
+
+static void check_header_block_count(void)
+{
+	static const struct {
+		const char *name;
+		const char *sig8;
+		DWORD hdrBlocks;
+	} disks[] = {
+		{ "FORMAT.X disk", "X68SCSI1", HDR_DISK_BLOCKS },           /* 512-byte units */
+		{ "SxSI disk", "X68SCSI1", HDR_DISK_BLOCKS / 2 },           /* 1024-byte units */
+		{ "SxSI disk ($00 68SCSI1)", "\0" "68SCSI1", HDR_DISK_BLOCKS / 2 },
+	};
+	const DWORD last = HDR_DISK_BLOCKS - 1;
+	char msg[160];
+
+	g_bus_mode = 1;
+	for (size_t i = 0; i < sizeof(disks) / sizeof(disks[0]); i++) {
+		const char *name = disks[i].name;
+		const DWORD half = HDR_DISK_BLOCKS / 2;
+		BYTE *img;
+
+		mount_with_header(0, disks[i].sig8, disks[i].hdrBlocks);
+		img = s_disk_image_buffer[HDD_BUFFER_INDEX(0)];
+
+		CHECK(iocs(0x25, 0x25, 0, 0, 0, 0, BUF) == 0 && be32(BUF) == last && be32(BUF + 4) == BLOCK,
+		      (snprintf(msg, sizeof(msg), "%s: READCAP reports all %u blocks of 512 bytes, not +$0A",
+		                name, (unsigned int)HDR_DISK_BLOCKS), msg));
+		CHECK(iocs(0x29, 0x29, 0, 12, 0, 0, BUF) == 0 &&
+		      g_ram[BUF + 5] == 0 && g_ram[BUF + 6] == (BYTE)(HDR_DISK_BLOCKS >> 8) &&
+		      g_ram[BUF + 7] == (BYTE)HDR_DISK_BLOCKS &&
+		      g_ram[BUF + 10] == (BYTE)(BLOCK >> 8) && g_ram[BUF + 11] == (BYTE)BLOCK,
+		      (snprintf(msg, sizeof(msg), "%s: MODESENSE reports all %u blocks of 512 bytes",
+		                name, (unsigned int)HDR_DISK_BLOCKS), msg));
+
+		CHECK(s_readext(half, 2, 0) == 0 &&
+		      ram_holds_block(BUF, 0, half) && ram_holds_block(BUF + BLOCK, 0, half + 1),
+		      (snprintf(msg, sizeof(msg), "%s: _S_READEXT reads LBA %u-%u in the second half",
+		                name, (unsigned int)half, (unsigned int)(half + 1)), msg));
+		CHECK(s_read(last, 1, 0) == 0 && ram_holds_block(BUF, 0, last),
+		      (snprintf(msg, sizeof(msg), "%s: _S_READ reads the last block, LBA %u", name, (unsigned int)last), msg));
+		CHECK(s_readext(last, 2, 0) == NO_DEVICE,
+		      (snprintf(msg, sizeof(msg), "%s: _S_READEXT running past the end of the image fails", name), msg));
+
+		memset(g_ram + BUF, 0x6B, BLOCK);
+		CHECK(iocs(0x27, 0x27, last - 1, 1, 0, 1, BUF) == 0 &&
+		      img[(last - 1) * BLOCK] == 0x6B && img[(last - 1) * BLOCK + BLOCK - 1] == 0x6B &&
+		      img[last * BLOCK] == 'B' && SASI_IsDirty(0),
+		      (snprintf(msg, sizeof(msg), "%s: _S_WRITEEXT writes LBA %u in the second half",
+		                name, (unsigned int)(last - 1)), msg));
+		SASI_ClearDirtyFlag(0);
+
+		CHECK(select_id(0) == 0, (snprintf(msg, sizeof(msg), "%s: SELECT of ID 0 answers", name), msg));
+		{
+			BYTE cdb[10] = { 0x25 };
+			cmdout(cdb, 10);
+			CHECK(datain(8) == 0 && be32(BUF) == last && be32(BUF + 4) == BLOCK,
+			      (snprintf(msg, sizeof(msg), "%s: CDB READ CAPACITY reports last LBA %u",
+			                name, (unsigned int)last), msg));
+		}
+		read10(last, 1);
+		CHECK(datain(BLOCK) == 0 && ram_holds_block(BUF, 0, last),
+		      (snprintf(msg, sizeof(msg), "%s: CDB READ(10) reads the last block", name), msg));
+	}
+	mount(0, 128);
+}
+
 int main(void)
 {
 	memset(&Config, 0, sizeof(Config));
@@ -738,6 +829,7 @@ int main(void)
 
 	check_block_driver_one_unit();
 	check_block_driver_two_units();
+	check_header_block_count();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
