@@ -132,15 +132,16 @@ Use this workflow when investigating why a SwiftUI view body re-evaluates (espec
 
 1. **Record with the SwiftUI instrument** in Instruments (product name: **SwiftUI**). Do **not** use the older **View Body** or **View Properties** instruments — they are deprecated/removed in Xcode 27.3.
 2. Interact with the panel under investigation (open Software Keyboard, Machine Monitor, or CRT Settings; exercise the path that feels expensive).
-3. **Export the Cause & Effect Graph** from the saved `.trace` with `xctrace show`. Prefer Markdown for AI-readable Mermaid + backtraces; use JSON for scripts:
+3. **Discover the track path and graph name** on the local Mac. `xctrace show` requires `--track <path>` as well as `--object-graph <name>`. Run `xctrace toc <trace>` (and `xctrace list tracks` for dynamic tracks) to find those strings, and `xctrace help show` / `xctrace show --help` for the current CLI. Without `--seed`, `--object-graph` lists the outline nodes and their IDs.
+4. **Export the Cause & Effect Graph** from the saved `.trace`. Prefer Markdown for AI-readable Mermaid + backtraces; use JSON for scripts:
 
 ```bash
 # Markdown (Mermaid diagram + backtraces — preferred for agent diagnosis)
-xctrace show <trace> --object-graph <graph-name> --seed <node-id> --depth <count> --format markdown
+xctrace show <trace> --track <track-path> --object-graph <graph-name> --seed <node-id> --depth <count> --format markdown
 
 # JSON (scripting / tooling)
-xctrace show <trace> --object-graph <graph-name> --seed <node-id> --depth <count> --format json
+xctrace show <trace> --track <track-path> --object-graph <graph-name> --seed <node-id> --depth <count> --format json
 ```
 
-4. **Do not hard-code an unverified `<graph-name>` or seed.** On the local Mac, run `xctrace show --help` and/or inspect the recorded trace to learn the exact object-graph name and valid `--seed` node IDs for that Instruments build. Graph names and node IDs can vary by Xcode/Instruments version.
-5. Read the exported graph to see which state changes, publishers, or parent updates caused the view to re-evaluate; then fix the SwiftUI/`ObservableObject` boundary rather than guessing from Instruments timelines alone.
+5. **Do not hard-code an unverified `<track-path>`, `<graph-name>`, or seed.** Confirm them from `xctrace toc` / help on that Mac. Track paths, graph names, and node IDs can vary by Xcode/Instruments version and by how the trace was recorded.
+6. Read the exported graph to see which state changes, publishers, or parent updates caused the view to re-evaluate; then fix the SwiftUI/`ObservableObject` boundary rather than guessing from Instruments timelines alone.
