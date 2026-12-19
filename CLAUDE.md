@@ -87,6 +87,18 @@ The project keeps a shared core separated from the platform presentation layer (
 - **Keyboard/Mouse Input**: Full support for traditional input methods
 - **Drag & Drop**: Multi-file support with automatic drive assignment
 - **Screen Rotation**: 90-degree rotation support for vertical games (tate mode)
+- **SwiftUI Panels**: Auxiliary UI is SwiftUI hosted in AppKit via `NSHostingView` (see below)
+
+### SwiftUI Views (macOS)
+SwiftUI is used only for floating/auxiliary panels under `X68000 macOS/`, not for the main SpriteKit emulation viewport. Each panel is wrapped in an AppKit window/controller and hosted with `NSHostingView`:
+
+| View / model | File | Hosting | Update pattern / when to profile |
+| --- | --- | --- | --- |
+| `SoftwareKeyboardView` + `SoftwareKeyboardModel` | `SoftwareKeyboard.swift` | `SoftwareKeyboardWindowController` → `NSHostingView` subclass | `ObservableObject` / `@Published`; **30 Hz** `Timer` polls lit keys / LEDs — primary candidate for Cause & Effect Graph work when keyboard redraws feel heavy |
+| `MonitorView` | `MonitorView.swift` | `MonitorWindowController` → `NSHostingView` | `@State` + command-driven CPU/memory refresh; useful when the Machine Monitor scrolls or refreshes registers excessively |
+| `CRTSettingsPanel` | `GameViewController.swift` | `CRTSettingsWindowController` → `NSHostingView` | `@State` sliders/presets with callbacks into `GameScene`; useful when CRT slider edits cause unexpected body re-evaluation |
+
+When diagnosing unexpected SwiftUI re-renders, start with the software keyboard (continuous timer-driven `@Published` updates), then the monitor window during active debug use, then the CRT panel during slider interaction.
 
 ## Development Guidelines
 
@@ -114,3 +126,21 @@ The project keeps a shared core separated from the platform presentation layer (
 ### Input Handling
 - **Unified Input**: Single input system supports keyboard, mouse, and gamepad
 - **Joycard Emulation**: Virtual joycard provides a consistent controller interface
+
+### SwiftUI Profiling (Xcode 27.3+)
+Use this workflow when investigating why a SwiftUI view body re-evaluates (especially the panels above). Requires **Xcode 27.3+** and recording on **macOS 26+**.
+
+1. **Record with the SwiftUI instrument** in Instruments (product name: **SwiftUI**). Do **not** use the older **View Body** or **View Properties** instruments — they are deprecated/removed in Xcode 27.3.
+2. Interact with the panel under investigation (open Software Keyboard, Machine Monitor, or CRT Settings; exercise the path that feels expensive).
+3. **Export the Cause & Effect Graph** from the saved `.trace` with `xctrace show`. Prefer Markdown for AI-readable Mermaid + backtraces; use JSON for scripts:
+
+```bash
+# Markdown (Mermaid diagram + backtraces — preferred for agent diagnosis)
+xctrace show <trace> --object-graph <graph-name> --seed <node-id> --depth <count> --format markdown
+
+# JSON (scripting / tooling)
+xctrace show <trace> --object-graph <graph-name> --seed <node-id> --depth <count> --format json
+```
+
+4. **Do not hard-code an unverified `<graph-name>` or seed.** On the local Mac, run `xctrace show --help` and/or inspect the recorded trace to learn the exact object-graph name and valid `--seed` node IDs for that Instruments build. Graph names and node IDs can vary by Xcode/Instruments version.
+5. Read the exported graph to see which state changes, publishers, or parent updates caused the view to re-evaluate; then fix the SwiftUI/`ObservableObject` boundary rather than guessing from Instruments timelines alone.
