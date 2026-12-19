@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 - `X68000 Shared/`: Cross‑platform Swift code (GameScene, FileSystem, X68Logger, X68Security, px68k core).
-- `X68000 macOS/`: macOS UI, app lifecycle, menus, entitlements.
+- `X68000 macOS/`: macOS UI, app lifecycle, menus, entitlements; SwiftUI panels hosted via `NSHostingView` (`SoftwareKeyboard.swift`, `MonitorView.swift`, `CRTSettingsPanel` in `GameViewController.swift`).
 - `c68k/`: Independent M68000 CPU emulator Xcode project (static library dependency).
 - `zsrc/`: Standalone C++ X68000Z emulator sources.
 - `build/`: Generated archives/packages; do not edit by hand. See `README.md` and `ARCHITECTURE.md` for deeper context.
@@ -23,6 +23,10 @@
 - There is currently no dedicated automated test target; always build Debug and Release and run the app to exercise core flows (boot, FDD/HDD load, input, rotation).
 - When adding tests, use XCTest targets, name suites `*Tests`, and group them logically by feature (e.g., FileSystem, security, input).
 - Keep tests deterministic and independent of ROM content paths; document any special setup in the PR description.
+
+## SwiftUI Views & Profiling
+- SwiftUI is limited to macOS auxiliary panels (not the SpriteKit viewport): software keyboard (`SoftwareKeyboardModel` polls at **30 Hz** via `ObservableObject`/`@Published`), Machine Monitor (`MonitorView`), and CRT settings (`CRTSettingsPanel`). Profile those first when chasing unexpected view updates — keyboard polling is the hottest path.
+- On **Xcode 27.3+** / **macOS 26+**, record with the **SwiftUI** instrument only (the old **View Body** / **View Properties** instruments are deprecated/removed). Export the Cause & Effect Graph with `xctrace show <trace> --object-graph <graph-name> --seed <node-id> --depth <count> --format markdown` (Mermaid + backtraces for agents) or `--format json` (scripts). Check `xctrace show --help` (or the trace itself) on the local Mac for the exact graph name and seed IDs — do not invent them. Full detail lives in `CLAUDE.md` under **SwiftUI Views** and **SwiftUI Profiling**.
 
 ## Commit & Pull Request Guidelines
 - Use clear, imperative commit messages (e.g., `Fix audio underrun on macOS`, `Refine FDD error handling`).
