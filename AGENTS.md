@@ -26,7 +26,7 @@
 
 ## SwiftUI Views & Profiling
 - SwiftUI is limited to macOS auxiliary panels (not the SpriteKit viewport): software keyboard (`SoftwareKeyboardModel` polls at **30 Hz** via `ObservableObject`/`@Published`), Machine Monitor (`MonitorView`), and CRT settings (`CRTSettingsPanel`). Profile those first when chasing unexpected view updates — keyboard polling is the hottest path.
-- On **Xcode 27.3+** / **macOS 26+**, record with the **SwiftUI** instrument only (the old **View Body** / **View Properties** instruments are deprecated/removed). Export the Cause & Effect Graph with `xctrace show <trace> --object-graph <graph-name> --seed <node-id> --depth <count> --format markdown` (Mermaid + backtraces for agents) or `--format json` (scripts). Check `xctrace show --help` (or the trace itself) on the local Mac for the exact graph name and seed IDs — do not invent them. Full detail lives in `CLAUDE.md` under **SwiftUI Views** and **SwiftUI Profiling**.
+- On **Xcode 27.3+** / **macOS 26+**, record with the **SwiftUI** instrument only (the old **View Body** / **View Properties** instruments are deprecated/removed). Discover the track path and graph name with `xctrace toc <trace>` (and `xctrace help show`). Export the Cause & Effect Graph with `xctrace show <trace> --track <track-path> --object-graph <graph-name> --seed <node-id> --depth <count> --format markdown` (Mermaid + backtraces for agents) or `--format json` (scripts). Do not invent track paths, graph names, or seed IDs. Full detail lives in `CLAUDE.md` under **SwiftUI Views** and **SwiftUI Profiling**.
 
 ## Commit & Pull Request Guidelines
 - Use clear, imperative commit messages (e.g., `Fix audio underrun on macOS`, `Refine FDD error handling`).
