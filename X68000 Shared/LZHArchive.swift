@@ -36,17 +36,20 @@ struct LZHArchive {
 
     let entries: [Entry]
 
-    /// Reads every entry. An entry larger than `maxEntrySize` is refused
-    /// before it is decoded.
-    init(_ archive: Data, maxEntrySize: Int = 16 << 20) throws {
+    /// Charge each entry against the archive budget before decoding it.
+    init(_ archive: Data, maxEntrySize: Int = 16 << 20, maxTotalSize: Int = 16 << 20) throws {
         let bytes = [UInt8](archive)
         var entries: [Entry] = []
+        var remaining = maxTotalSize
         var p = 0
         while p < bytes.count, bytes[p] != 0 {
             let header = try LZHArchive.readHeader(bytes, at: p)
             let start = header.dataOffset
             guard start + header.compressedSize <= bytes.count else { throw Failure.truncated }
-            guard header.originalSize <= maxEntrySize else { throw Failure.corrupt(header.name) }
+            guard header.originalSize <= maxEntrySize, header.originalSize <= remaining else {
+                throw Failure.corrupt(header.name)
+            }
+            remaining -= header.originalSize
             let packed = Array(bytes[start ..< start + header.compressedSize])
 
             let data: [UInt8]
@@ -113,12 +116,12 @@ struct LZHArchive {
 
         // Walks the extended headers starting at `q`, `size` being the size
         // of the first one; returns the total bytes they take.
-        func readExtended(at start: Int, firstSize: Int) throws -> Int {
+        func readExtended(at start: Int, firstSize: Int, end: Int) throws -> Int {
             var q = start
             var size = firstSize
             var total = 0
             while size > 0 {
-                guard size >= 3, q + size <= b.count else { throw Failure.badHeader }
+                guard size >= 3, q + size <= end else { throw Failure.badHeader }
                 let type = b[q]
                 let body = Array(b[q + 1 ..< q + size - 2])
                 switch type {
@@ -137,22 +140,29 @@ struct LZHArchive {
         case 0, 1:
             let headerSize = Int(b[p])
             let nameLength = Int(b[p + 21])
-            guard p + 22 + nameLength + 2 <= b.count else { throw Failure.truncated }
+            // Level 1 adds an OS byte and the first extension length after the CRC.
+            let minimum = 22 + nameLength + 2 + (level == 1 ? 3 : 0)
+            guard headerSize + 2 >= minimum else { throw Failure.badHeader }
+            guard p + 2 + headerSize <= b.count else { throw Failure.truncated }
             name = decodeName(Array(b[p + 22 ..< p + 22 + nameLength]))
             h.crc = UInt16(le16(b, p + 22 + nameLength))
             var dataStart = p + 2 + headerSize
             if level == 1 {
                 // The extended headers follow the base header and are counted
                 // in the compressed size.
-                let extended = try readExtended(at: dataStart, firstSize: le16(b, dataStart - 2))
+                let end = dataStart + h.compressedSize
+                guard end <= b.count else { throw Failure.truncated }
+                let extended = try readExtended(at: dataStart, firstSize: le16(b, dataStart - 2), end: end)
                 dataStart += extended
                 h.compressedSize -= extended
             }
             h.dataOffset = dataStart
         case 2:
             let headerSize = le16(b, p)
+            guard headerSize >= 26 else { throw Failure.badHeader }
+            guard p + headerSize <= b.count else { throw Failure.truncated }
             h.crc = UInt16(le16(b, p + 21))
-            _ = try readExtended(at: p + 26, firstSize: le16(b, p + 24))
+            _ = try readExtended(at: p + 26, firstSize: le16(b, p + 24), end: p + headerSize)
             h.dataOffset = p + headerSize
         default:
             throw Failure.badHeader
