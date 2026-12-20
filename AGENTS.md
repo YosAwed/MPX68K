@@ -25,7 +25,7 @@
 - Keep tests deterministic and independent of ROM content paths; document any special setup in the PR description.
 
 ## SwiftUI Views & Profiling
-- SwiftUI is limited to macOS auxiliary panels (not the SpriteKit viewport): software keyboard (`SoftwareKeyboardModel` polls at **30 Hz** via `ObservableObject`/`@Published`), Machine Monitor (`MonitorView`), and CRT settings (`CRTSettingsPanel`). Profile those first when chasing unexpected view updates — keyboard polling is the hottest path.
+- SwiftUI is limited to macOS auxiliary panels (not the SpriteKit viewport): software keyboard (`SoftwareKeyboardModel` polls the core at **30 Hz** but publishes `@Published` changes only when lit keys or LEDs change), Machine Monitor (`MonitorView`), and CRT settings (`CRTSettingsPanel`). Profile those first when chasing unexpected view updates — on the keyboard, one key or LED change re-evaluates the whole key grid, not idle polling.
 - On **Xcode 27.3+** / **macOS 26+**, record with the **SwiftUI** instrument only (the old **View Body** / **View Properties** instruments are deprecated/removed). Discover the track path and graph name with `xctrace toc <trace>` (and `xctrace help show`). Export the Cause & Effect Graph with `xctrace show <trace> --track <track-path> --object-graph <graph-name> --seed <node-id> --depth <count> --format markdown` (Mermaid + backtraces for agents) or `--format json` (scripts). Do not invent track paths, graph names, or seed IDs. Full detail lives in `CLAUDE.md` under **SwiftUI Views** and **SwiftUI Profiling**.
 
 ## Commit & Pull Request Guidelines
