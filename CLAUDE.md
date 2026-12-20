@@ -94,11 +94,11 @@ SwiftUI is used only for floating/auxiliary panels under `X68000 macOS/`, not fo
 
 | View / model | File | Hosting | Update pattern / when to profile |
 | --- | --- | --- | --- |
-| `SoftwareKeyboardView` + `SoftwareKeyboardModel` | `SoftwareKeyboard.swift` | `SoftwareKeyboardWindowController` → `NSHostingView` subclass | `ObservableObject` / `@Published`; **30 Hz** `Timer` polls lit keys / LEDs — primary candidate for Cause & Effect Graph work when keyboard redraws feel heavy |
+| `SoftwareKeyboardView` + `SoftwareKeyboardModel` | `SoftwareKeyboard.swift` | `SoftwareKeyboardWindowController` → `NSHostingView` subclass | `ObservableObject` / `@Published`; a **30 Hz** `Timer` reads lit keys / LEDs from the core but assigns `litCodes` / `ledState` only when they change, so an idle keyboard causes no updates. `SoftwareKeyboardView` observes the whole model, so one key or LED change re-evaluates its body and can re-evaluate every `SoftwareKeyCap` — primary candidate for Cause & Effect Graph work when keyboard redraws feel heavy |
 | `MonitorView` | `MonitorView.swift` | `MonitorWindowController` → `NSHostingView` | `@State` + command-driven CPU/memory refresh; useful when the Machine Monitor scrolls or refreshes registers excessively |
 | `CRTSettingsPanel` | `GameViewController.swift` | `CRTSettingsWindowController` → `NSHostingView` | `@State` sliders/presets with callbacks into `GameScene`; useful when CRT slider edits cause unexpected body re-evaluation |
 
-When diagnosing unexpected SwiftUI re-renders, start with the software keyboard (continuous timer-driven `@Published` updates), then the monitor window during active debug use, then the CRT panel during slider interaction.
+When diagnosing unexpected SwiftUI re-renders, start with the software keyboard (one key or LED change fans out to the whole key grid), then the monitor window during active debug use, then the CRT panel during slider interaction.
 
 ## Development Guidelines
 
@@ -132,7 +132,7 @@ Use this workflow when investigating why a SwiftUI view body re-evaluates (espec
 
 1. **Record with the SwiftUI instrument** in Instruments (product name: **SwiftUI**). Do **not** use the older **View Body** or **View Properties** instruments — they are deprecated/removed in Xcode 27.3.
 2. Interact with the panel under investigation (open Software Keyboard, Machine Monitor, or CRT Settings; exercise the path that feels expensive).
-3. **Discover the track path and graph name** on the local Mac. `xctrace show` requires `--track <path>` as well as `--object-graph <name>`. Run `xctrace toc <trace>` (and `xctrace list tracks` for dynamic tracks) to find those strings, and `xctrace help show` / `xctrace show --help` for the current CLI. Without `--seed`, `--object-graph` lists the outline nodes and their IDs.
+3. **Discover the track path and graph name** on the local Mac. `xctrace show` requires `--track <path>` as well as `--object-graph <name>`. Run `xctrace toc <trace>` (and, for dynamic tracks, `xctrace list tracks --input <trace> --type <shape>` with a shape from `toc` such as `Process/Thread`) to find those strings, and `xctrace help show` / `xctrace show --help` for the current CLI. Without `--seed`, `--object-graph` lists the outline nodes and their IDs.
 4. **Export the Cause & Effect Graph** from the saved `.trace`. Prefer Markdown for AI-readable Mermaid + backtraces; use JSON for scripts:
 
 ```bash
