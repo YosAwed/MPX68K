@@ -69,26 +69,33 @@ enum SharpIPLROMDownload {
     static func download() async throws -> Package {
         var request = URLRequest(url: archiveURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("MPX68K", forHTTPHeaderField: "User-Agent")
-        let data: Data
-        let response: URLResponse
+        var data = Data()
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            defer { bytes.task.cancel() }
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw Failure.http(http.statusCode)
+            }
+            guard response.expectedContentLength <= Int64(maxArchiveSize) else { throw Failure.tooLarge }
+            for try await byte in bytes {
+                guard data.count < maxArchiveSize else { throw Failure.tooLarge }
+                data.append(byte)
+            }
+        } catch let failure as Failure {
+            throw failure
         } catch {
             throw Failure.network(error.localizedDescription)
         }
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw Failure.http(http.statusCode)
-        }
-        guard data.count <= maxArchiveSize else { throw Failure.tooLarge }
         return try extract(data)
     }
 
     /// Unpacks the archive and checks the ROM. Separate from the download so
     /// it can be tested against a local copy.
     static func extract(_ archiveData: Data) throws -> Package {
+        guard archiveData.count <= maxArchiveSize else { throw Failure.tooLarge }
         let archive: LZHArchive
         do {
-            archive = try LZHArchive(archiveData, maxEntrySize: maxArchiveSize)
+            archive = try LZHArchive(archiveData, maxEntrySize: maxArchiveSize, maxTotalSize: maxArchiveSize)
         } catch {
             throw Failure.archive(error.localizedDescription)
         }
