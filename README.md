@@ -67,15 +67,15 @@ MPX68K provides authentic Sharp X68000 emulation with modern Swift UI frameworks
 
 ## ROM Files Setup
 
-MPX68K requires original SHARP X68000 system ROM files to function properly. These files are **not included** with the emulator and must be obtained separately.
+MPX68K does not bundle ROM files. At first launch you can set up both ROMs without an original machine or select your own files.
 
 ### Required ROM Files
 
-You need the following ROM files from an original X68000 system:
+If IPLROM.DAT is missing, choose ダウンロード (Download) at startup to fetch Sharp’s X68000 EXPERT IPL-ROM 1.0 from retropc.net. MPX68K verifies the ROM and license text with SHA-256 and saves it only after you accept the license. You can generate substitute character glyphs from Mac fonts. This choice is remembered, and an installed CGROM.DAT takes priority.
 
 | File | Description | Size | Required |
 |------|-------------|------|----------|
-| `CGROM.DAT` | Character Generator ROM | 768KB | Yes (unless `XEIJROM.DAT` is present) |
+| `CGROM.DAT` | Character Generator ROM | 768KB | Optional with generated fonts |
 | `IPLROM.DAT` | Initial Program Loader ROM | 128KB | Yes (unless `XEIJROM.DAT` is present) |
 | `XEIJROM.DAT` | Unified XEiJ ROM image (`$F00000-$FFFFFF`, includes CGROM, `$FC0000-$FDFFFF`, and IPLROM) | 1MB | Optional (preferred over `IPLROM.DAT` / `CGROM.DAT` when present) |
 | `IPLROM0.DAT` | SASI-era IPL ROM (used when Storage Bus Mode = SASI) | 128KB | Optional |
@@ -92,7 +92,7 @@ Place the ROM files in the sandboxed Documents folder:
 ```
 ~/Library/Containers/NANKIN.X68000/Data/Documents/X68000/
 ├── README.txt          (auto-generated on first launch)
-├── CGROM.DAT           (required unless XEIJROM.DAT is present)
+├── CGROM.DAT           (optional with generated fonts or XEIJROM.DAT)
 ├── IPLROM.DAT          (required unless XEIJROM.DAT is present)
 ├── XEIJROM.DAT         (optional — 1MB unified XEiJ ROM, takes priority)
 ├── IPLROM0.DAT         (optional — SASI IPL)
@@ -101,7 +101,7 @@ Place the ROM files in the sandboxed Documents folder:
 
 ### Important Notes
 
-- **Legal Notice**: ROM files are copyrighted by SHARP CORPORATION. You must own an original X68000 system to legally use these files.
+- **ROM license**: Review the license shown before saving the downloaded IPL-ROM. MPX68K saves a copy alongside the ROM.
 - **File Names**: ROM file names are matched exactly as shown above (case-sensitive on some file systems).
 - **File Integrity**: Ensure ROM files are not corrupted. The emulator will display an error if required files are missing or invalid.
 - **Backup**: Always keep backup copies of your ROM files in a safe location.
@@ -600,7 +600,7 @@ See [LICENSE](LICENSE) for the license summary and [ATTRIBUTION.md](ATTRIBUTION.
 - **fmgen** by cisc — FM/PSG sound implementation.
 - **FUK.java** from XEiJ+t by TNB製作所 — FLOPPY Ukun support, ported to C (`X68000 Shared/px68k/x68k/fuk.c`) with the author's permission.
 
-No SHARP ROMs are distributed. Users must supply legally-owned ROMs.
+No SHARP ROMs are bundled. See [ROM Files Setup](#rom-files-setup) for download and import options.
 
 ## Acknowledgments
 

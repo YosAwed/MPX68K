@@ -1213,13 +1213,16 @@ class GameScene: SKScene {
         let missingROMs = fileSystem.missingROMFilenames()
         if !missingROMs.isEmpty {
             if let controller = GameViewController.shared {
-                controller.promptForMissingROMFiles(missingROMs) { [weak self] success in
-                    guard let self = self else { return }
-                    guard success else {
-                        errorLog("Required ROM files are still missing - emulator initialization aborted", category: .emulation)
-                        return
+                // newGameScene() runs before the controller stores its scene.
+                DispatchQueue.main.async { [weak self] in
+                    controller.offerROMSetup(missingROMs) { [weak self] success in
+                        guard let self = self else { return }
+                        guard success else {
+                            errorLog("Required ROM files are still missing - emulator initialization aborted", category: .emulation)
+                            return
+                        }
+                        self.startEmulator(with: fileSystem)
                     }
-                    self.startEmulator(with: fileSystem)
                 }
             } else {
                 errorLog("GameViewController unavailable for ROM selection", category: .ui)

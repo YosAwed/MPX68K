@@ -87,6 +87,9 @@
 		53A8611C2E4375CA0056E4DE /* X68Security.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A861192E4375CA0056E4DE /* X68Security.swift */; };
 		98E0F5BC91A34408D09A8779 /* SCSIROMImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20987EF014CCFD1CD3C881B2 /* SCSIROMImage.swift */; };
 		98E0F5BD91A34408D09A8779 /* XEIJROMImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20987EF114CCFD1CD3C881B2 /* XEIJROMImage.swift */; };
+		8E1AC2B806F4435ABFDA04A8 /* LZHArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66AB18CE92254B9EA7060D83 /* LZHArchive.swift */; };
+		6F88AC4F30314771B8A02C85 /* SharpIPLROMDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 333A323F554A4461ADD0F3B7 /* SharpIPLROMDownload.swift */; };
+		9D89DAB30E394725AD227D81 /* GeneratedCGROM.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37335123BD514F7E876CF905 /* GeneratedCGROM.swift */; };
 		53C0A1002E50000000AAA001 /* CRT/CRTSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C0A0FF2E50000000AAA001 /* CRT/CRTSettings.swift */; };
 		53C0A1022E50000000AAA001 /* CRT/CRTFilterManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C0A1012E50000000AAA001 /* CRT/CRTFilterManager.swift */; };
 		53C0A1042E50010000AAA001 /* CRT/CRTOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C0A1032E50010000AAA001 /* CRT/CRTOverlay.swift */; };
@@ -280,6 +283,9 @@
 		53A861192E4375CA0056E4DE /* X68Security.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = X68Security.swift; sourceTree = "<group>"; };
 		20987EF014CCFD1CD3C881B2 /* SCSIROMImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SCSIROMImage.swift; sourceTree = "<group>"; };
 		20987EF114CCFD1CD3C881B2 /* XEIJROMImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XEIJROMImage.swift; sourceTree = "<group>"; };
+		66AB18CE92254B9EA7060D83 /* LZHArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LZHArchive.swift; sourceTree = "<group>"; };
+		333A323F554A4461ADD0F3B7 /* SharpIPLROMDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharpIPLROMDownload.swift; sourceTree = "<group>"; };
+		37335123BD514F7E876CF905 /* GeneratedCGROM.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneratedCGROM.swift; sourceTree = "<group>"; };
 		53C0A0FF2E50000000AAA001 /* CRT/CRTSettings.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = CRT/CRTSettings.swift; sourceTree = "<group>"; };
 		53C0A1012E50000000AAA001 /* CRT/CRTFilterManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = CRT/CRTFilterManager.swift; sourceTree = "<group>"; };
 		53C0A1032E50010000AAA001 /* CRT/CRTOverlay.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = CRT/CRTOverlay.swift; sourceTree = "<group>"; };
@@ -369,6 +375,9 @@
 				53A861192E4375CA0056E4DE /* X68Security.swift */,
 				20987EF014CCFD1CD3C881B2 /* SCSIROMImage.swift */,
 				20987EF114CCFD1CD3C881B2 /* XEIJROMImage.swift */,
+				66AB18CE92254B9EA7060D83 /* LZHArchive.swift */,
+				333A323F554A4461ADD0F3B7 /* SharpIPLROMDownload.swift */,
+				37335123BD514F7E876CF905 /* GeneratedCGROM.swift */,
 				07F4C7572430A73C002CF5CA /* AudioStream.swift */,
 				07F863A5242F93EA00CBB224 /* Assets.xcassets */,
 				53C0A0FF2E50000000AAA001 /* CRT/CRTSettings.swift */,
@@ -700,6 +709,9 @@
 				53A8611C2E4375CA0056E4DE /* X68Security.swift in Sources */,
 				98E0F5BC91A34408D09A8779 /* SCSIROMImage.swift in Sources */,
 				98E0F5BD91A34408D09A8779 /* XEIJROMImage.swift in Sources */,
+				8E1AC2B806F4435ABFDA04A8 /* LZHArchive.swift in Sources */,
+				6F88AC4F30314771B8A02C85 /* SharpIPLROMDownload.swift in Sources */,
+				9D89DAB30E394725AD227D81 /* GeneratedCGROM.swift in Sources */,
 				07F4C7482430667D002CF5CA /* sram.c in Sources */,
 				07869627243D9A91007FCCEA /* X68JoyCard.swift in Sources */,
 				07F864CF242F97BE00CBB224 /* prop.c in Sources */,
