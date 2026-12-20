@@ -27,6 +27,9 @@ jobs:
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)/Contents/Developer"
           xcodebuild -version
 
+      - name: Test ROM setup with synthetic archives and isolated storage
+        run: sh tests/romsetup/run-host-tests.sh
+
       - name: Build C68K static library (c68k mac scheme)
         run: |
           xcodebuild -project c68k/c68k.xcodeproj \

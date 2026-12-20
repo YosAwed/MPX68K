@@ -89,10 +89,10 @@ MPX68K に ROM は同梱されていません。初回起動時に実機がな�
 
 ### 配置場所
 
-ROM ファイルはサンドボックス内の Documents フォルダに置きます。
+ダウンロードと手動インポートの保存先は以下です。旧フォルダ `Documents/X68000` も検索します。生成フォントはコンテナ内の `Library/Caches/MPX68K` に保存します。
 
 ```
-~/Library/Containers/NANKIN.X68000/Data/Documents/X68000/
+~/Library/Containers/NANKIN.X68000/Data/Documents/MPX68K/
 ├── README.txt          (初回起動時に自動生成)
 ├── CGROM.DAT           (代替フォントまたは XEIJROM.DAT 使用時は不要)
 ├── IPLROM.DAT          (必須・XEIJROM.DAT がある場合は不要)
