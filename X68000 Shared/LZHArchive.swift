@@ -46,6 +46,13 @@ struct LZHArchive {
             let header = try LZHArchive.readHeader(bytes, at: p)
             let start = header.dataOffset
             guard start + header.compressedSize <= bytes.count else { throw Failure.truncated }
+            if header.isDirectory {
+                guard header.originalSize == 0, header.compressedSize == 0 else {
+                    throw Failure.corrupt(header.name)
+                }
+                p = start
+                continue
+            }
             guard header.originalSize <= maxEntrySize, header.originalSize <= remaining else {
                 throw Failure.corrupt(header.name)
             }
@@ -66,9 +73,7 @@ struct LZHArchive {
             if let crc = header.crc, LZHArchive.crc16(data) != crc {
                 throw Failure.crcMismatch(header.name)
             }
-            if !header.isDirectory {
-                entries.append(Entry(name: header.name, data: Data(data)))
-            }
+            entries.append(Entry(name: header.name, data: Data(data)))
             p = start + header.compressedSize
         }
         self.entries = entries

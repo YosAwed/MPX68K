@@ -46,6 +46,7 @@ enum SharpIPLROMDownload {
         case invalidTerms
         case checksumMismatch
         case alreadyInstalled
+        case conflictingTerms
         case cannotSave
 
         var errorDescription: String? {
@@ -61,17 +62,19 @@ enum SharpIPLROMDownload {
                 return "取得した IPLROM.DAT が想定の内容と一致しないため使いません。配布ファイルが変わったか、通信途中で書き換えられた可能性があります。"
             case .alreadyInstalled:
                 return "MPX68K フォルダに IPLROM.DAT が既にあります。移動または削除してからやり直してください。"
+            case .conflictingTerms:
+                return "既存の許諾条件ファイルが配布版と異なるため、上書きせずに中止しました。"
             case .cannotSave: return "MPX68K フォルダに保存できませんでした。"
             }
         }
     }
 
-    static func download() async throws -> Package {
+    static func download(session: URLSession = .shared) async throws -> Package {
         var request = URLRequest(url: archiveURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("MPX68K", forHTTPHeaderField: "User-Agent")
         var data = Data()
         do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw Failure.http(http.statusCode)

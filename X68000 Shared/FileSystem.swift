@@ -2649,8 +2649,7 @@ class FileSystem {
         guard findFileInDocuments("IPLROM.DAT") == nil else {
             throw SharpIPLROMDownload.Failure.alreadyInstalled
         }
-        try Data(package.terms.utf8).write(to: terms, options: .atomic)
-        try package.iplROM.write(to: rom, options: .withoutOverwriting)
+        try ROMStorage.install(package, rom: rom, terms: terms)
         FileSystem.clearFileSearchCache()
     }
 
@@ -2675,10 +2674,7 @@ class FileSystem {
                 throw X68MacError.invalidConfiguration("Documents path unavailable for \(filename)")
             }
 
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.copyItem(at: url, to: destination)
+            try ROMStorage.importFile(from: url, to: destination)
             imported.insert(filename)
             infoLog("Imported ROM file \(filename) to \(destination.path)", category: .fileSystem)
         }

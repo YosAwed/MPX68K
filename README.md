@@ -87,10 +87,10 @@ If IPLROM.DAT is missing, choose ダウンロード (Download) at startup to fet
 
 ### Installation Locations
 
-Place the ROM files in the sandboxed Documents folder:
+Downloads and manual imports use the folder below. The legacy `Documents/X68000` folder is still searched. Generated fonts are cached under `Library/Caches/MPX68K` in the app container.
 
 ```
-~/Library/Containers/NANKIN.X68000/Data/Documents/X68000/
+~/Library/Containers/NANKIN.X68000/Data/Documents/MPX68K/
 ├── README.txt          (auto-generated on first launch)
 ├── CGROM.DAT           (optional with generated fonts or XEIJROM.DAT)
 ├── IPLROM.DAT          (required unless XEIJROM.DAT is present)
