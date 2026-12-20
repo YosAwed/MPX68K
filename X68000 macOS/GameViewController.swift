@@ -555,8 +555,27 @@ class GameViewController: NSViewController {
                 }
                 completion(true)
             } catch {
-                self?.handleError(error, context: "ROM import")
-                completion(false)
+                guard let self else { return completion(false) }
+                // A previous file may have succeeded, or another instance may
+                // have installed a required ROM while the panel was open.
+                let remaining = missing.filter { name in
+                    guard let url = fileSystem.findFileInDocuments(name) else { return true }
+                    return (try? X68Security.validateROMFile(url)) != true
+                }
+                guard !remaining.isEmpty else { return completion(true) }
+                let alert = NSAlert()
+                alert.messageText = "ROM を取り込めませんでした"
+                alert.informativeText = error.localizedDescription + "\n未導入: " + remaining.joined(separator: ", ")
+                alert.addButton(withTitle: "再選択")
+                alert.addButton(withTitle: "キャンセル")
+                guard alert.runModal() == .alertFirstButtonReturn else { return completion(false) }
+                DispatchQueue.main.async {
+                    if remaining == ["CGROM.DAT"], fileSystem.findFileInDocuments("CGROM.DAT") == nil {
+                        self.offerROMSetup(remaining, completion: completion)
+                    } else {
+                        self.promptForMissingROMFiles(remaining, completion: completion)
+                    }
+                }
             }
         }
 

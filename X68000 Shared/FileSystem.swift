@@ -2662,25 +2662,16 @@ class FileSystem {
     }
 
     func importROMFiles(_ urls: [URL], requiredFilenames: [String]) throws -> Set<String> {
-        let requiredSet = Set(requiredFilenames.map { $0.uppercased() })
-        var imported: Set<String> = []
-
-        for url in urls {
-            let filename = url.lastPathComponent.uppercased()
-            guard requiredSet.contains(filename) else { continue }
-            _ = try X68Security.validateROMFile(url)
-
-            guard let destination = getDocumentsPath(filename) else {
+        defer { FileSystem.clearFileSearchCache() }
+        return try ROMStorage.importSelection(urls, required: Set(requiredFilenames.map { $0.uppercased() }),
+                                          destination: { filename in
+            guard let destination = self.getDocumentsPath(filename) else {
                 throw X68MacError.invalidConfiguration("Documents path unavailable for \(filename)")
             }
-
-            try ROMStorage.importFile(from: url, to: destination)
-            imported.insert(filename)
-            infoLog("Imported ROM file \(filename) to \(destination.path)", category: .fileSystem)
-        }
-
-        FileSystem.clearFileSearchCache()
-        return imported
+            return destination
+        }, validate: { url in
+            _ = try X68Security.validateROMFile(url)
+        })
     }
 
     // Added by Awed 2023/10/7

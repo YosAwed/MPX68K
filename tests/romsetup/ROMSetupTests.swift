@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 
@@ -66,6 +67,52 @@ final class ROMSetupTests: XCTestCase {
                 XCTAssertEqual(parsed.entries.map(\.name), ["A", "A"])
             }
         }
+    }
+
+    func testConcurrentInstallRefusesBusyDirectory() throws {
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: dir) }
+        let fd = open(dir.path, O_RDONLY | O_DIRECTORY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        let rom = dir.appendingPathComponent("ipl")
+        let terms = dir.appendingPathComponent("terms")
+        let package = SharpIPLROMDownload.Package(iplROM: Data([1]), terms: "test")
+        try Data(package.terms.utf8).write(to: terms)
+        XCTAssertThrowsError(try ROMStorage.install(package, rom: rom, terms: terms))
+        XCTAssertFalse(files.fileExists(atPath: rom.path))
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        try ROMStorage.install(package, rom: rom, terms: terms)
+        XCTAssertEqual(try Data(contentsOf: terms), Data(package.terms.utf8))
+    }
+
+    func testBatchValidationAndRetry() throws {
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let target = dir.appendingPathComponent("target")
+        try files.createDirectory(at: target, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: dir) }
+        let names = ["CGROM.DAT", "IPLROM.DAT"]
+        let urls = names.map { dir.appendingPathComponent($0) }
+        let destinations = names.map { target.appendingPathComponent($0) }
+        try Data([1]).write(to: urls[0])
+        func run(_ required: Set<String>) throws -> Set<String> {
+            try ROMStorage.importSelection(urls, required: required, destination: {
+                target.appendingPathComponent($0)
+            }, validate: { _ = try Data(contentsOf: $0) })
+        }
+        XCTAssertThrowsError(try run(Set(names)))
+        XCTAssertTrue(try files.contentsOfDirectory(atPath: target.path).isEmpty)
+        try Data([2]).write(to: urls[1])
+        try files.createDirectory(at: destinations[1], withIntermediateDirectories: false)
+        XCTAssertThrowsError(try run(Set(names)))
+        XCTAssertEqual(try Data(contentsOf: destinations[0]), Data([1]))
+        try files.removeItem(at: destinations[1])
+        XCTAssertEqual(try run([names[1]]), [names[1]])
+        XCTAssertEqual(try Data(contentsOf: destinations[1]), Data([2]))
     }
 
     func testStorage() throws {
