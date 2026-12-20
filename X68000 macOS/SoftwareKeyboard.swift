@@ -405,6 +405,7 @@ struct SoftwareKeyboardView: View {
                                    modifierState: model.state(of: key.code),
                                    onPress: { model.press(key.code) },
                                    onRelease: { model.release(key.code) })
+                        .equatable()
                         .frame(width: key.rect.width * scale,
                                height: key.rect.height * scale)
                         .position(x: originX + key.rect.midX * scale,
@@ -417,7 +418,15 @@ struct SoftwareKeyboardView: View {
     }
 }
 
-private struct SoftwareKeyCap: View {
+private struct SoftwareKeyCap: View, Equatable {
+    /// SwiftUI cannot compare the closures, so without this every key's
+    /// body re-ran whenever any key or LED changed. The closures only
+    /// capture the model and this key's code, which `key.id` already fixes.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key.id == rhs.key.id && lhs.scale == rhs.scale && lhs.isLit == rhs.isLit &&
+            lhs.isLEDOn == rhs.isLEDOn && lhs.modifierState == rhs.modifierState
+    }
+
     let key: SoftwareKey
     let scale: CGFloat
     let isLit: Bool
