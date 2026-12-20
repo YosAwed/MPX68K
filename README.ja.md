@@ -69,15 +69,15 @@ MPX68K は、C で書かれた低レベルのエミュレーションコード�
 
 ## ROM ファイルの準備
 
-MPX68K を動かすには、SHARP X68000 実機のシステム ROM ファイルが必要です。ROM はエミュレータに**含まれていない**ため、別途用意してください。
+MPX68K に ROM は同梱されていません。初回起動時に実機がなくてもセットアップできます。手元の ROM ファイルも使用できます。
 
 ### 必要な ROM ファイル
 
-X68000 実機から次の ROM ファイルを用意します。
+起動時に IPLROM.DAT がない場合は、シャープが無償公開した X68000 EXPERT の IPL-ROM 1.0 を retropc.net からダウンロードできます。ROM と許諾文を SHA-256 で照合し、許諾条件に同意すると保存します。CGROM.DAT がない場合は Mac のフォントから代替画像を生成できます。この選択は記憶され、後から CGROM.DAT を配置するとそちらが優先されます。
 
 | ファイル | 内容 | サイズ | 必須 |
 |------|-------------|------|----------|
-| `CGROM.DAT` | キャラクタジェネレータ ROM | 768KB | 必須（`XEIJROM.DAT` がある場合は不要） |
+| `CGROM.DAT` | キャラクタジェネレータ ROM | 768KB | 代替フォント生成時は不要 |
 | `IPLROM.DAT` | IPL ROM | 128KB | 必須（`XEIJROM.DAT` がある場合は不要） |
 | `XEIJROM.DAT` | XEiJ 統合 ROM イメージ（`$F00000-$FFFFFF`、CGROM・`$FC0000-$FDFFFF`・IPLROM を内包） | 1MB | 任意（配置時は `IPLROM.DAT` / `CGROM.DAT` より優先） |
 | `IPLROM0.DAT` | SASI 時代の IPL ROM（Storage Bus Mode = SASI のとき使用） | 128KB | 任意 |
@@ -94,7 +94,7 @@ ROM ファイルはサンドボックス内の Documents フォルダに置き�
 ```
 ~/Library/Containers/NANKIN.X68000/Data/Documents/X68000/
 ├── README.txt          (初回起動時に自動生成)
-├── CGROM.DAT           (必須・XEIJROM.DAT がある場合は不要)
+├── CGROM.DAT           (代替フォントまたは XEIJROM.DAT 使用時は不要)
 ├── IPLROM.DAT          (必須・XEIJROM.DAT がある場合は不要)
 ├── XEIJROM.DAT         (任意 — 1MB XEiJ 統合 ROM、優先読み込み)
 ├── IPLROM0.DAT         (任意 — SASI 用 IPL)
@@ -103,7 +103,7 @@ ROM ファイルはサンドボックス内の Documents フォルダに置き�
 
 ### 注意事項
 
-- **権利について**: ROM ファイルの著作権は SHARP CORPORATION にあります。合法的に使用するには X68000 実機を所有している必要があります。
+- **許諾条件**: ダウンロードした IPL-ROM の保存前に許諾条件を確認してください。許諾文は ROM と同じフォルダに保存されます。
 - **ファイル名**: ROM のファイル名は上記と完全に一致している必要があります（ファイルシステムによっては大文字・小文字も区別されます）。
 - **ファイルの破損**: ROM ファイルが壊れていないか確認してください。必要なファイルがない、または不正な場合はエラーが表示されます。
 - **バックアップ**: ROM ファイルのバックアップは必ず安全な場所に保管してください。
@@ -580,7 +580,7 @@ CI（GitHub Actions）は、push とプルリクエストのたびに Linux で�
 - **fmgen**（cisc 氏）— FM/PSG 音源の実装。
 - **FUK.java**（TNB製作所、XEiJ+t より）— ふろっぴU君への対応。作者の許可を得て C に移植しました（`X68000 Shared/px68k/x68k/fuk.c`）。
 
-SHARP の ROM は配布していません。合法的に所有している ROM をご自身で用意してください。
+SHARP の ROM は同梱していません。導入方法は「ROM ファイルの準備」を参照してください。
 
 ## 謝辞
 

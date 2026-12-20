@@ -424,6 +424,54 @@ class GameViewController: NSViewController {
     }
 
     // MARK: - ROM Management
+    @MainActor
+    func offerROMSetup(_ missing: [String], completion: @escaping (Bool) -> Void) {
+        guard let files = gameScene?.fileSystem else { return completion(false) }
+        guard !missing.isEmpty else { return completion(true) }
+        let needsIPL = missing.contains("IPLROM.DAT")
+        let alert = NSAlert()
+        alert.messageText = needsIPL ? "IPLROM.DAT を入手しますか？" : "代替フォントを生成しますか？"
+        alert.informativeText = needsIPL
+            ? "retropc.net からシャープが無償公開した X68000 EXPERT の IPL-ROM 1.0 を取得します。HTTP で受信した ROM を SHA-256 で照合し、保存前に許諾条件を表示します。"
+            : "CGROM.DAT が見つかりません。Mac のフォントから代替画像を生成できます。実機とは字形が異なります。次回以降も CGROM.DAT がない場合に使用します。"
+        alert.addButton(withTitle: needsIPL ? "ダウンロード" : "生成して使用")
+        alert.addButton(withTitle: "ファイルを選択…")
+        alert.addButton(withTitle: "キャンセル")
+        switch alert.runModal() {
+        case .alertSecondButtonReturn:
+            promptForMissingROMFiles(missing, completion: completion)
+        case .alertFirstButtonReturn:
+            guard needsIPL else {
+                files.acceptGeneratedCGROM()
+                return completion(true)
+            }
+            Task { @MainActor in
+                do {
+                    let package = try await SharpIPLROMDownload.download()
+                    let terms = NSAlert()
+                    terms.messageText = "IPL-ROM の許諾条件"
+                    let scroll = NSTextView.scrollableTextView()
+                    scroll.frame.size = NSSize(width: 540, height: 320)
+                    let view = scroll.documentView as? NSTextView
+                    view?.isEditable = false
+                    view?.string = package.terms
+                    terms.accessoryView = scroll
+                    terms.addButton(withTitle: "同意しない")
+                    terms.addButton(withTitle: "同意して保存")
+                    guard terms.runModal() == .alertSecondButtonReturn else {
+                        return completion(false)
+                    }
+                    try files.installDownloadedIPLROM(package)
+                } catch {
+                    NSAlert(error: error).runModal()
+                }
+                offerROMSetup(files.missingROMFilenames(), completion: completion)
+            }
+        default:
+            completion(false)
+        }
+    }
+
     func promptForMissingROMFiles(_ missing: [String], completion: @escaping (Bool) -> Void) {
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self] in
@@ -495,6 +543,10 @@ class GameViewController: NSViewController {
                 let requiredSet = Set(missing.map { $0.uppercased() })
                 let remaining = requiredSet.subtracting(imported)
                 if !remaining.isEmpty {
+                    if remaining == ["CGROM.DAT"], fileSystem.findFileInDocuments("CGROM.DAT") == nil {
+                        self?.offerROMSetup(["CGROM.DAT"], completion: completion)
+                        return
+                    }
                     let remainingList = remaining.sorted().joined(separator: ", ")
                     self?.showROMMissingAlert(remainingList: remainingList) { [weak self] in
                         self?.promptForMissingROMFiles(Array(remaining), completion: completion)

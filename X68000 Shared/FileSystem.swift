@@ -2633,11 +2633,32 @@ class FileSystem {
         return findFileInDocuments(XEIJROMImage.filename)
     }
 
+    private var useGeneratedCGROM: Bool {
+        UserDefaults.standard.bool(forKey: "UseGeneratedCGROM")
+    }
+
+    func acceptGeneratedCGROM() {
+        UserDefaults.standard.set(true, forKey: "UseGeneratedCGROM")
+    }
+
+    func installDownloadedIPLROM(_ package: SharpIPLROMDownload.Package) throws {
+        guard let rom = getDocumentsPath("IPLROM.DAT"),
+              let terms = getDocumentsPath(SharpIPLROMDownload.termsFilename) else {
+            throw SharpIPLROMDownload.Failure.cannotSave
+        }
+        guard findFileInDocuments("IPLROM.DAT") == nil else {
+            throw SharpIPLROMDownload.Failure.alreadyInstalled
+        }
+        try Data(package.terms.utf8).write(to: terms, options: .atomic)
+        try package.iplROM.write(to: rom, options: .withoutOverwriting)
+        FileSystem.clearFileSearchCache()
+    }
+
     func missingROMFilenames() -> [String] {
         if findXEIJROM() != nil {
             return []
         }
-        let required = ["IPLROM.DAT", "CGROM.DAT"]
+        let required = useGeneratedCGROM ? ["IPLROM.DAT"] : ["IPLROM.DAT", "CGROM.DAT"]
         return required.filter { findFileInDocuments($0) == nil }
     }
 
@@ -2675,6 +2696,10 @@ class FileSystem {
             return true
         }
         guard let url = findFileInDocuments("CGROM.DAT") else {
+            if useGeneratedCGROM, let pointer = X68000_GetCGROMPointer() {
+                GeneratedCGROM.image().copyBytes(to: pointer, count: GeneratedCGROM.size)
+                return true
+            }
             errorLog("CRITICAL: CGROM.DAT not found - emulator cannot start", category: .fileSystem)
             return false
         }
