@@ -440,6 +440,8 @@ For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARC
 - **DMAC Bus Error Reporting**: Report source and first-descriptor bus errors cleanly and fix `DMAERR` / `DMAINT` error-code selection
 - **Illegal Instruction Exception (build 959)**: 68010+ opcodes that the c68k decoder had no case for (MOVEC, MOVE from CCR, BKPT and others) now take the illegal instruction exception instead of running as no-ops, so XEiJ IPLROM 1.6 detects an MC68000 and Human68k 3.02 boots from `XEIJROM.DAT`
 - **Mouse Double-Click & Right-Click (`VS.X`)**: Shortened capture-mode button edge hold from 6 frames (~100 ms) to 2 frames (~33 ms) so clicks stay within IOCS `_MS_OFFTM` / `_MS_ONTM` timeouts, and made **Original Mouse SCC (Compat)** always reply to RTS rising edges so the IPLROM mouse receiver no longer stalls in timeout and drops clicks
+- **ROM Setup (build 960)**: When `IPLROM.DAT` is missing, MPX68K offers to download Sharp's freely released X68000 EXPERT IPL-ROM 1.0, verifies the ROM and license text with SHA-256, and saves them only after you accept the license. Without `CGROM.DAT`, substitute glyphs can be generated from Mac fonts
+- **Software Keyboard Redraws (build 960)**: A key or LED change now re-evaluates only the affected key caps instead of the whole keyboard
 
 ### Version 4.9
 - **68000 Bus Error Precision**: Aborts every remaining bus cycle of a faulting instruction (sprite controller undecoded CRT modes and second MIDI board probe) so partial writes no longer leak to RAM or registers
