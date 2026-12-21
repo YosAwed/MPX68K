@@ -2018,8 +2018,8 @@ extension GameViewController: NSDraggingDestination {
         return false
     }
     
-    func startSerialTCPServer(port: Int) -> Bool {
-        let config = "\(port)"
+    func startSerialTCPServer(port: Int, allowExternal: Bool = false) -> Bool {
+        let config = allowExternal ? "external:\(port)" : "\(port)"
         let result = config.withCString { ptr in SCC_SetMode(SCCMode.serialTCPServer.rawValue, ptr) }
         if result == 0 {
             currentSerialMode = .serialTCPServer
@@ -2086,8 +2086,8 @@ struct SCCManagerProxy {
         return gameViewController?.connectSerialTCP(host: host, port: port) ?? false
     }
     
-    func startTCPServer(port: Int) -> Bool {
-        return gameViewController?.startSerialTCPServer(port: port) ?? false
+    func startTCPServer(port: Int, allowExternal: Bool = false) -> Bool {
+        return gameViewController?.startSerialTCPServer(port: port, allowExternal: allowExternal) ?? false
     }
     
     func disconnect() {

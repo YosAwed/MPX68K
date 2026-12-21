@@ -196,6 +196,7 @@ Normal disk swaps after startup do not trigger this reset.
 - **Main Memory**: Set the main memory size (same setting as `SWITCH.X`; takes effect after Reset)
 - **Delete IPLROM.DAT…**: Remove a cached IPL ROM
 - **Serial Communication → Mouse Only (Default) / PTY (Terminal Access) / TCP Connection… / TCP Server… / Disconnect**: Select the RS-232C backend
+  - **TCP Server…** listens on this Mac only (`127.0.0.1`) by default. Select **Allow external connections this time** to listen on all IPv4 interfaces until the server stops. Use this option only on trusted networks because the connection has no authentication or encryption. Choose **Disconnect** to stop listening.
 - **Serial Communication → Original Mouse SCC (Compat)**: Enable SCC compatibility mode for VS.X double-click
 - **Disk State Management → Auto-Mount Mode**: Disabled / Restore Last Session / Smart Load / Manual Selection
 - **Disk State Management → Save Current State (⌥⌘S) / Clear Saved State / Show State Information**

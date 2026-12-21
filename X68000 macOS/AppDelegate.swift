@@ -3673,17 +3673,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         // Show TCP Server configuration dialog
         let alert = NSAlert()
         alert.messageText = "TCP Serial Server"
-        alert.informativeText = "Enter port for TCP server (emulator will listen for connections):"
+        alert.informativeText = "By default, only this Mac can connect (127.0.0.1). External connections use all IPv4 interfaces without authentication or encryption. Only allow them on trusted networks."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Start Server")
         alert.addButton(withTitle: "Cancel")
         
-        let portField = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        let portField = NSTextField(frame: NSRect(x: 0, y: 30, width: 300, height: 24))
         portField.stringValue = "54321"
         portField.placeholderString = "Port (e.g., 54321)"
         
-        let accessoryView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        let external = NSButton(checkboxWithTitle: "Allow external connections this time", target: nil, action: nil)
+        external.state = .off
+        external.sizeToFit()
+        let accessoryView = NSView(frame: NSRect(x: 0, y: 0, width: max(300, external.frame.width), height: 54))
         accessoryView.addSubview(portField)
+        accessoryView.addSubview(external)
         alert.accessoryView = accessoryView
         
         let response = alert.runModal()
@@ -3691,11 +3695,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
             if let port = Int(portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
                port > 0, port <= 65535 {
                 
-                infoLog("Starting TCP server on port: \(port)", category: .ui)
-                if gameViewController?.sccManager.startTCPServer(port: port) == true {
+                let allowExternal = external.state == .on
+                let address = allowExternal ? "0.0.0.0" : "127.0.0.1"
+                infoLog("Starting TCP server on \(address):\(port)", category: .ui)
+                if gameViewController?.sccManager.startTCPServer(port: port, allowExternal: allowExternal) == true {
                     let successAlert = NSAlert()
                     successAlert.messageText = "TCP Server Started"
-                    successAlert.informativeText = "Server is listening on port \(port)\n\nTo connect from terminal:\ntelnet localhost \(port)\n\nOr from another host:\ntelnet <emulator-ip> \(port)"
+                    successAlert.informativeText = allowExternal
+                        ? "Listening on all IPv4 interfaces (\(address):\(port)).\n\nFrom another host:\nnc <emulator-ip> \(port)"
+                        : "Listening only on this Mac (\(address):\(port)).\n\nFrom Terminal:\nnc \(address) \(port)"
                     successAlert.alertStyle = .informational
                     successAlert.addButton(withTitle: "OK")
                     successAlert.runModal()

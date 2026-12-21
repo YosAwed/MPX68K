@@ -146,7 +146,7 @@ static void* SCC_ReceiveThread(void* arg);
 static void* SCC_AcceptThread(void* arg);
 static int SCC_CreatePTY(SCC_SerialPort* port);
 static int SCC_ConnectTCP(SCC_SerialPort* port, const char* host, int port_num);
-static int SCC_StartTCPServer(SCC_SerialPort* port, int port_num);
+static int SCC_StartTCPServer(SCC_SerialPort* port, int port_num, int allow_external);
 static int SCC_OpenFile(SCC_SerialPort* port, const char* path);
 static int SCC_SendByte(SCC_SerialPort* port, BYTE data);
 
@@ -992,7 +992,7 @@ static void* SCC_AcceptThread(void* arg)
     return NULL;
 }
 
-static int SCC_StartTCPServer(SCC_SerialPort* port, int port_num)
+static int SCC_StartTCPServer(SCC_SerialPort* port, int port_num, int allow_external)
 {
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd < 0) return -1;
@@ -1003,7 +1003,7 @@ static int SCC_StartTCPServer(SCC_SerialPort* port, int port_num)
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
-    server_addr.sin_addr.s_addr = INADDR_ANY;
+    server_addr.sin_addr.s_addr = htonl(allow_external ? INADDR_ANY : INADDR_LOOPBACK);
     server_addr.sin_port = htons(port_num);
     
     if (bind(server_fd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
@@ -1025,7 +1025,8 @@ static int SCC_StartTCPServer(SCC_SerialPort* port, int port_num)
     port->tcp_port = port_num;
     port->connected = 1;
     
-    printf("SCC_StartTCPServer: Listening on port %d\n", port_num);
+    printf("SCC_StartTCPServer: Listening on %s:%d\n",
+           allow_external ? "0.0.0.0" : "127.0.0.1", port_num);
     
     return server_fd;
 }
@@ -1157,9 +1158,15 @@ int SCC_SetMode(int imode, const char* config)
         
         case SCC_MODE_SERIAL_TCP_SERVER: {
             if (!config) return -1;
-            int port;
-            if (sscanf(config, "%d", &port) != 1) return -1;
-            if (SCC_StartTCPServer(&scc_port_b, port) < 0) return -1;
+            // A bare port always means loopback. Only "external:<port>" opts in.
+            static const char prefix[] = "external:";
+            int allow_external = strncmp(config, prefix, sizeof(prefix) - 1) == 0;
+            const char* digits = allow_external ? config + sizeof(prefix) - 1 : config;
+            size_t length = strspn(digits, "0123456789");
+            if (length == 0 || length > 5 || digits[length] != '\0') return -1;
+            int port = (int)strtol(digits, NULL, 10);
+            if (port < 1 || port > 65535) return -1;
+            if (SCC_StartTCPServer(&scc_port_b, port, allow_external) < 0) return -1;
             break;
         }
         

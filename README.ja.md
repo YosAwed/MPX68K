@@ -193,6 +193,7 @@ Xcode での署名に Apple Developer アカウントが必要です。
 - **Main Memory**: メインメモリ容量を設定（`SWITCH.X` と同じ設定。リセット後に反映）
 - **Delete IPLROM.DAT…**: キャッシュされた IPL ROM を削除
 - **Serial Communication → Mouse Only (Default) / PTY (Terminal Access) / TCP Connection… / TCP Server… / Disconnect**: RS-232C の接続先を選択
+  - **TCP Server…** は既定でこの Mac（`127.0.0.1`）からの接続だけを受け付けます。**Allow external connections this time** をオンにすると、今回のサーバー起動中だけ全 IPv4 インターフェースで待ち受けます。認証や暗号化はないため、信頼できるネットワークでのみ許可してください。**Disconnect** で待ち受けを終了できます。
 - **Serial Communication → Original Mouse SCC (Compat)**: VS.X のダブルクリック用の SCC 互換モードを有効化
 - **Disk State Management → Auto-Mount Mode**: Disabled / Restore Last Session / Smart Load / Manual Selection
 - **Disk State Management → Save Current State（⌥⌘S）/ Clear Saved State / Show State Information**
