@@ -3,15 +3,22 @@
 MPX68K builds on the work of many authors. This file records the
 provenance of the third-party code vendored in this repository.
 
-## px68k
+## px68k / WinX68k (Keropi)
 
 - **Location**: `X68000 Shared/px68k/` (hardware emulation: FDC, SASI/SCSI,
   CRTC, ADPCM, MFP, etc.)
 - **Upstream**: <https://github.com/hissorii/px68k>
-- **Author**: hissorii
+- **Author**: hissorii, based on WinX68k by Kenjo (けろぴー)
 - **Lineage**: px68k is a portable port of **WinX68k (WinX68k高速版 /
   "Keropi")** by Kenjo (けろぴー). The Japanese comments throughout the
   hardware emulation sources originate from WinX68k.
+- **License**: WinX68k source terms as published by Kenjo. The unmodified
+  document is `LICENSES/kero_src.txt` (Shift-JIS), copied from px68k's
+  `doc/kero_src.txt`. The same file is also at
+  `X68000 Shared/px68k/doc/kero_src.txt`.
+- **Notes**: The WinX68k MPU core and `WINDRV.C` are listed in that
+  document as requiring separate permission; neither is included in
+  MPX68K.
 
 ## C68K — M68000 CPU emulator
 
@@ -35,16 +42,17 @@ provenance of the third-party code vendored in this repository.
 
 - **Location**: `X68000 Shared/px68k/fmgen/`
 - **Author**: Copyright (C) cisc 1998, 2003
+- **License**: cisc's distribution terms. The unmodified text is
+  `X68000 Shared/px68k/fmgen/readme.txt` (EUC-JP), copied from px68k's
+  `fmgen/readme.txt`. Do not edit that file.
+- **Modifications**: Listed in `X68000 Shared/px68k/fmgen/MODIFICATIONS.md`.
 - **Notes**: FM synthesis core used for OPM (YM2151) emulation. The source
   headers credit Tatsuyuki Satoh (fm.c for M.A.M.E.), Hiromitsu Shioya
   (ADPCM-A), DMP-SOFT (OPNB), and KAJA (test program).
-- **License**: cisc's own terms, in `X68000 Shared/px68k/fmgen/readme.txt`
-  (Japanese, EUC-JP; the original file, unmodified). In short: state the
-  origin (author and copyright), distribute only as free software, state any
-  changes to the source, and ship that readme unmodified with the source.
-  Building it into commercial software, shareware included, needs cisc's
-  prior consent.
-- **Modifications**: listed in `X68000 Shared/px68k/fmgen/CHANGES.md`.
+- **Terms in short**: state the origin (author and copyright), distribute
+  only as free software, state any changes to the source, and ship the readme
+  unmodified with the source. Building it into commercial software, shareware
+  included, needs cisc's prior consent.
 
 ## win32api compatibility layer / dosio
 
