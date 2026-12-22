@@ -119,3 +119,6 @@ tests/core/test_sysport
 tests/core/test_scc_rs232c
 tests/core/test_c68k_buserr
 tests/core/_test_image.d88
+
+# Sharp system ROM, kept locally for testing; never commit it
+XEIJROM.DAT
