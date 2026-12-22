@@ -52,19 +52,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 The readme gives the copyright years as 1998-2002.
-FPU and MMU code by R. Belmont.
-
-------------------------------------------------------------------------
-Musashi PMMU code
-X68000 Shared/px68k/m68000/musashi/m68kmmu.h
-------------------------------------------------------------------------
-
-m68kmmu.h - PMMU implementation for 68851/68030/68040
-
-By R. Belmont
-
-Copyright Nicola Salmoria and the MAME Team.
-Visit http://mamedev.org for licensing and usage restrictions.
+FPU code by R. Belmont.
 
 ------------------------------------------------------------------------
 SoftFloat Release 2b, as repackaged by MAME and bundled with Musashi

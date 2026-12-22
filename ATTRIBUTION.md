@@ -26,12 +26,12 @@ provenance of the third-party code vendored in this repository.
   emulator is `X68000 Shared/px68k/m68000/musashi_adapter.c`
 - **Upstream**: <https://github.com/kstenerud/Musashi>
 - **Revision**: `313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd`
-- **Author**: Copyright Karl Stenerud. FPU and MMU code by R. Belmont.
+- **Author**: Copyright Karl Stenerud. FPU code by R. Belmont.
 - **License**: MIT. The text is in the source headers and `readme.txt`, and
   is reproduced in `LICENSES/THIRD_PARTY_NOTICES.txt`.
-- **Separate notice**: `m68kmmu.h`, which `m68kcpu.c` includes, is marked
-  "Copyright Nicola Salmoria and the MAME Team" and refers to mamedev.org for
-  its licensing and usage restrictions.
+- **Not included**: upstream's `m68kmmu.h` (PMMU emulation). It carries a
+  separate MAME Team copyright without license terms, and an MC68000 has no
+  PMMU.
 - **Modifications**: `m68k_in.c`, `m68kconf.h`, `m68kcpu.c` and `m68kcpu.h`
   are changed from that revision. `mpx68000_fault.h` and `mpx68000_ops.h` are
   MPX68K's additions. `m68kops.c` and `m68kops.h` are generated from

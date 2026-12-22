@@ -49,7 +49,18 @@ extern void m68ki_build_opcode_table(void);
 #include "m68kcpu.h"
 
 #include "m68kfpu.c"
-#include "m68kmmu.h" // uses some functions from m68kfpu.c which are static !
+
+/* MPX68K: upstream's m68kmmu.h (68851/68030/68040 PMMU) is left out. This core
+ * only runs as an MC68000, which has no PMMU, and the file's terms are unclear. */
+#if M68K_EMULATE_PMMU
+#error "PMMU emulation is not included in MPX68K"
+#endif
+
+/* Only reached on CPU types with a PMMU; take the line-F exception there. */
+void m68881_mmu_ops(void)
+{
+	m68ki_exception_1111();
+}
 
 /* ======================================================================== */
 /* ================================= DATA ================================= */

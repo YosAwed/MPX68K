@@ -9,7 +9,7 @@ terms. See ATTRIBUTION.md for the full provenance of each component.
 | Component | Location | Author(s) | License |
 |-----------|----------|-----------|---------|
 | C68K (M68000 CPU core) | `X68000 Shared/px68k/m68000/c68k/` | Stephane Dallongeville (as distributed with Yabause) | GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`) |
-| Musashi (MC68000 CPU core of the macOS app) | `X68000 Shared/px68k/m68000/musashi/` | Karl Stenerud; FPU and MMU code by R. Belmont | MIT. Full text is in `LICENSES/THIRD_PARTY_NOTICES.txt`. `m68kmmu.h` carries a separate MAME Team copyright notice, reproduced there. |
+| Musashi (MC68000 CPU core of the macOS app) | `X68000 Shared/px68k/m68000/musashi/` | Karl Stenerud; FPU code by R. Belmont | MIT. Full text is in `LICENSES/THIRD_PARTY_NOTICES.txt`. |
 | SoftFloat 2b (bundled with Musashi) | `X68000 Shared/px68k/m68000/musashi/softfloat/` | John R. Hauser | SoftFloat 2b terms: derivative works must be marked as such and keep the notice; users take responsibility for losses and indemnify the author and ICSI. Full text is in `LICENSES/THIRD_PARTY_NOTICES.txt`. |
 | WinX68k / px68k emulator core | `X68000 Shared/px68k/` | Kenjo (けろぴー / WinX68k); hissorii (px68k) | WinX68k source terms in `LICENSES/kero_src.txt` (Shift-JIS). The same unmodified file is also at `X68000 Shared/px68k/doc/kero_src.txt`. |
 | Debabelizer (d68k disassembler) | `X68000 Shared/px68k/x68k/d68k.c`, `d68k.h` | Karl Stenerud (1999) | Freeware; the copyright notice must remain unaltered in source and binaries (see `d68k.h` header and `LICENSES/THIRD_PARTY_NOTICES.txt`) |

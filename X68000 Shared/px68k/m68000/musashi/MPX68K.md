@@ -6,7 +6,8 @@
 
 macOS ターゲットは HAVE_MUSASHI を定義し、musashi_adapter.c、m68kcpu.c、
 m68kops.c、softfloat/softfloat.c を直接ビルドする。m68kfpu.c は m68kcpu.c が
-インクルードする。MPU は MC68000 固定。m68kconf.h で割り込み応答、トレース、
+インクルードする。上流の m68kmmu.h（68851/68030/68040 の PMMU）は、MC68000 では使わず、
+利用条件もはっきりしないため削除した。MPU は MC68000 固定。m68kconf.h で割り込み応答、トレース、
 アドレスエラー、プリフェッチ、プリデクリメント書き込み順を有効にした。
 
 - m68k_in.c と mpx68000_ops.h に BCD、DIVU/DIVS の演算結果と CCR の規則を移植した。
