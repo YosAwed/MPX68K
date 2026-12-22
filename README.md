@@ -538,7 +538,8 @@ MPX68K/
 ├── CLAUDE.md               # Development guidelines
 ├── ARCHITECTURE.md         # Detailed architecture docs
 ├── LICENSE                 # License summary for all components
-└── ATTRIBUTION.md          # Upstream project attribution
+├── ATTRIBUTION.md          # Upstream project attribution
+└── LICENSES/               # Full license texts (GPL-2.0, kero_src.txt)
 ```
 
 ### Building
@@ -598,9 +599,9 @@ See [LICENSE](LICENSE) for the license summary and [ATTRIBUTION.md](ATTRIBUTION.
 
 # Third-Party Notices
 
-- **px68k** (hissorii/px68k) — upstream emulator core, derived from WinX68k by Kenjo (けろぴー).
+- **px68k** (hissorii/px68k) — upstream emulator core, derived from WinX68k by Kenjo (けろぴー). WinX68k terms: `LICENSES/kero_src.txt`.
 - **C68K** by Stephane Dallongeville — MC68000 CPU emulator, GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`).
-- **fmgen** by cisc — FM/PSG sound implementation.
+- **fmgen** by cisc — FM/PSG sound implementation. Unmodified terms: `X68000 Shared/px68k/fmgen/readme.txt`. Local changes: `X68000 Shared/px68k/fmgen/MODIFICATIONS.md`.
 - **FUK.java** from XEiJ+t by TNB製作所 — FLOPPY Ukun support, ported to C (`X68000 Shared/px68k/x68k/fuk.c`) with the author's permission.
 
 No SHARP ROMs are bundled. See [ROM Files Setup](#rom-files-setup) for download and import options.

@@ -518,7 +518,8 @@ MPX68K/
 ├── CLAUDE.md               # 開発ガイドライン
 ├── ARCHITECTURE.md         # 詳しいアーキテクチャ資料
 ├── LICENSE                 # 全コンポーネントのライセンス概要
-└── ATTRIBUTION.md          # 上流プロジェクトのクレジット
+├── ATTRIBUTION.md          # 上流プロジェクトのクレジット
+└── LICENSES/               # ライセンス全文（GPL-2.0、kero_src.txt）
 ```
 
 ### ビルド
@@ -578,9 +579,9 @@ CI（GitHub Actions）は、push とプルリクエストのたびに Linux で�
 
 # サードパーティについて
 
-- **px68k**（hissorii/px68k）— 上流のエミュレータコア。Kenjo 氏の WinX68k（けろぴー）から派生しています。
+- **px68k**（hissorii/px68k）— 上流のエミュレータコア。Kenjo 氏の WinX68k（けろぴー）から派生しています。WinX68k の条件は `LICENSES/kero_src.txt` です。
 - **C68K**（Stephane Dallongeville 氏）— MC68000 CPU エミュレータ。GPL-2.0-or-later（`LICENSES/GPL-2.0.txt` を参照）。
-- **fmgen**（cisc 氏）— FM/PSG 音源の実装。
+- **fmgen**（cisc 氏）— FM/PSG 音源の実装。改変していない条件文は `X68000 Shared/px68k/fmgen/readme.txt`、変更点は `X68000 Shared/px68k/fmgen/MODIFICATIONS.md` です。
 - **FUK.java**（TNB製作所、XEiJ+t より）— ふろっぴU君への対応。作者の許可を得て C に移植しました（`X68000 Shared/px68k/x68k/fuk.c`）。
 
 SHARP の ROM は同梱していません。導入方法は「ROM ファイルの準備」を参照してください。
