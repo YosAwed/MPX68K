@@ -115,6 +115,7 @@
 		B11CE001000000000000000A /* readme.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000009 /* readme.txt */; };
 		B11CE001000000000000000C /* MODIFICATIONS.md in Resources */ = {isa = PBXBuildFile; fileRef = B11CE001000000000000000B /* MODIFICATIONS.md */; };
 		B11CE0010000000000000010 /* GPL-2.0.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE001000000000000000F /* GPL-2.0.txt */; };
+		B11CE0010000000000000014 /* THIRD_PARTY_NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -150,6 +151,7 @@
 		B11CE0010000000000000009 /* readme.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = readme.txt; sourceTree = "<group>"; };
 		B11CE001000000000000000B /* MODIFICATIONS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = MODIFICATIONS.md; sourceTree = "<group>"; };
 		B11CE001000000000000000F /* GPL-2.0.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "GPL-2.0.txt"; sourceTree = "<group>"; };
+		B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "THIRD_PARTY_NOTICES.txt"; sourceTree = "<group>"; };
 		B11CE0010000000000000011 /* kero_src.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = kero_src.txt; sourceTree = "<group>"; };
 		073F76FB24323762005B1F18 /* c68k.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = c68k.xcodeproj; path = c68k/c68k.xcodeproj; sourceTree = "<group>"; };
 		0758DC57243EFCE60097E86C /* ConfigScene.sks */ = {isa = PBXFileReference; lastKnownFileType = file.sks; path = ConfigScene.sks; sourceTree = "<group>"; };
@@ -445,6 +447,7 @@
 			children = (
 				B11CE001000000000000000F /* GPL-2.0.txt */,
 				B11CE0010000000000000005 /* kero_src.txt */,
+				B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */,
 			);
 			path = LICENSES;
 			sourceTree = SOURCE_ROOT;
@@ -745,6 +748,7 @@
 				B11CE001000000000000000A /* readme.txt in Resources */,
 				B11CE001000000000000000C /* MODIFICATIONS.md in Resources */,
 				B11CE0010000000000000010 /* GPL-2.0.txt in Resources */,
+				B11CE0010000000000000014 /* THIRD_PARTY_NOTICES.txt in Resources */,
 			);
 		};
 /* End PBXResourcesBuildPhase section */

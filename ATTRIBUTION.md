@@ -37,6 +37,7 @@ provenance of the third-party code vendored in this repository.
 - **License**: Freeware. The license header states the code "may be freely
   used as long as this copyright notice remains unaltered in the source code
   and any binary files containing this code in compiled form."
+- **Notice**: The same text is reproduced in `LICENSES/THIRD_PARTY_NOTICES.txt`.
 
 ## fmgen — FM Sound Generator
 
@@ -58,9 +59,30 @@ provenance of the third-party code vendored in this repository.
 
 - **Location**: `X68000 Shared/px68k/win32api/`
 - **Author**: Copyright (c) 2003 NONAKA Kimihiro (file I/O layer originating
-  from NP2/xkeropi)
-- **License**: BSD-style license with advertising clause, as stated in the
-  source file headers (e.g. `win32api/dosio.h`).
+  from NP2/xkeropi). `peace.c` is Copyright 2000 Masaru OKI. `dosio.c` also
+  contains MS-DOS conversion code from Wolfgang Solfrank / TooLs GmbH
+  (1995, 1997) and Paul Popelka (1992).
+- **License**: BSD-style licenses, including advertising clauses for
+  NONAKA Kimihiro and TooLs GmbH. Full texts are in
+  `LICENSES/THIRD_PARTY_NOTICES.txt`.
+- **Advertising**: Materials that mention features or use of this software
+  must display "This product includes software developed by NONAKA Kimihiro."
+  and "This product includes software developed by TooLs GmbH."
+
+## px68k host files
+
+- **Location**: `X68000 Shared/px68k/x11/keyboard.c`, `mouse.c`,
+  `windraw.c`, `dswin.c`, `prop.c`
+- **Author**: NONAKA Kimihiro (2003, 2008)
+- **License**: 2-clause BSD. Full texts are in
+  `LICENSES/THIRD_PARTY_NOTICES.txt`.
+
+## AnalogJoystick
+
+- **Location**: `X68000 Shared/TAAnalogJoyStick.swift`
+- **Upstream**: <https://github.com/MitrofD/AnalogJoystick>
+- **Author**: Dmitriy Mitrophanskiy
+- **License**: MIT. Full text is in `LICENSES/THIRD_PARTY_NOTICES.txt`.
 
 ## FUK.java (XEiJ+t) — FLOPPY Ukun support
 
