@@ -1,5 +1,5 @@
 /* Runs the SingleStepTests/680x0 vectors (https://github.com/SingleStepTests/680x0,
- * 68000/v1/*.json.gz) against the c68k core. Each vector gives the CPU and RAM
+ * 68000/v1 JSON archives) against the selected core. Each vector gives the CPU and RAM
  * state before and after one instruction; this loads the first, executes one
  * instruction and compares with the second.
  *
@@ -16,7 +16,7 @@
 #include <string.h>
 #include <zlib.h>
 
-#include "c68k/c68k.h"
+#include "test_mpu.h"
 
 #define MEM_SIZE 0x1000000
 static unsigned char *mem;                 /* bytes swapped in pairs, as the emulator keeps RAM */
@@ -149,7 +149,7 @@ static int parse_test(test_t *t)
 }
 
 /* ---- running one vector ---- */
-typedef struct { int pass, fail, ae_total, ae_fail, trace_total, trace_fail, cycles_off; int field[24]; } stats_t;
+typedef struct { int pass, fail, ae_total, ae_fail, ae_cycles_off, trace_total, trace_fail, cycles_off; int field[24]; } stats_t;
 static const char *field_names[] = { "d0","d1","d2","d3","d4","d5","d6","d7","a0","a1","a2","a3","a4","a5","a6","usp","ssp","sr","pc","ram" };
 
 static void load(const state_t *s)
@@ -160,14 +160,23 @@ static void load(const state_t *s)
     put8(s->pc, s->prefetch[0] >> 8); put8(s->pc + 1, s->prefetch[0]);
     put8(s->pc + 2, s->prefetch[1] >> 8); put8(s->pc + 3, s->prefetch[1]);
 
+#ifdef HAVE_MUSASHI
+    reset_fixture();
+#else
     C68K.Status = 0;
     C68K.BusError = 0;
     C68K.IRQLine = 0;
+#endif
     for (int i = 0; i < 8; i++) C68k_Set_DReg(&C68K, i, s->d[i]);
     for (int i = 0; i < 7; i++) C68k_Set_AReg(&C68K, i, s->a[i]);
     C68k_Set_SR(&C68K, s->sr);
+#ifdef HAVE_MUSASHI
+    m68000_set_reg(M68K_USP, s->usp);
+    m68000_set_reg(M68K_ISP, s->ssp);
+#else
     if (s->sr & 0x2000) { C68K.A[7] = s->ssp; C68K.USP = s->usp; }
     else { C68K.A[7] = s->usp; C68K.USP = s->ssp; }
+#endif
     C68k_Set_PC(&C68K, s->pc);
 }
 
@@ -175,11 +184,16 @@ static void load(const state_t *s)
 static u32 compare(const state_t *s, u32 got[19])
 {
     u32 want[19], bad = 0;
-    int sup = (C68k_Get_SR(&C68K) & 0x2000) != 0;
     for (int i = 0; i < 8; i++) { got[i] = C68k_Get_DReg(&C68K, i); want[i] = s->d[i]; }
     for (int i = 0; i < 7; i++) { got[8 + i] = C68k_Get_AReg(&C68K, i); want[8 + i] = s->a[i]; }
+#ifdef HAVE_MUSASHI
+    got[15] = m68000_get_reg(M68K_USP);
+    got[16] = m68000_get_reg(M68K_ISP);
+#else
+    int sup = (C68k_Get_SR(&C68K) & 0x2000) != 0;
     got[15] = sup ? C68K.USP : C68K.A[7];
     got[16] = sup ? C68K.A[7] : C68K.USP;
+#endif
     got[17] = C68k_Get_SR(&C68K);
     got[18] = C68k_Get_PC(&C68K) & 0xffffff;
     want[15] = s->usp; want[16] = s->ssp; want[17] = s->sr; want[18] = s->pc & 0xffffff;   /* c68k keeps only the 24 bits on the bus */
@@ -250,7 +264,15 @@ int main(int argc, char **argv)
             u32 bad = compare(&t.out, got);
             int trace = (t.in.sr & 0x8000) != 0;
             if (cycles != (s32)t.length) st.cycles_off++;
-            if (t.address_error) { st.ae_total++; if (bad) st.ae_fail++; continue; }
+            if (t.address_error) {
+                st.ae_total++;
+                if (cycles != (s32)t.length) st.ae_cycles_off++;
+                if (bad) {
+                    st.ae_fail++;
+                    if (shown < verbose) { report(&t, bad, got, cycles); shown++; }
+                }
+                continue;
+            }
             if (trace) { st.trace_total++; if (bad) st.trace_fail++; continue; }
             if (!bad) { st.pass++; continue; }
             st.fail++;
@@ -273,6 +295,7 @@ int main(int argc, char **argv)
         fflush(stdout);
 
         total.pass += st.pass; total.fail += st.fail;
+        total.ae_cycles_off += st.ae_cycles_off;
         total.ae_total += st.ae_total; total.ae_fail += st.ae_fail;
         total.trace_total += st.trace_total; total.trace_fail += st.trace_fail;
         total.cycles_off += st.cycles_off;
@@ -280,6 +303,7 @@ int main(int argc, char **argv)
     }
     printf("TOTAL %d files: pass %d, fail %d (address-error vectors failing %d/%d, trace vectors failing %d/%d), cycle count differs in %d\n",
            files, total.pass, total.fail, total.ae_fail, total.ae_total, total.trace_fail, total.trace_total, total.cycles_off);
+    printf("Address-error cycle count differs in %d of %d\n", total.ae_cycles_off, total.ae_total);
     if (input_errors) printf("%d input file(s) could not be read completely\n", input_errors);
     return (total.fail || input_errors || files == 0) ? 1 : 0;
 }

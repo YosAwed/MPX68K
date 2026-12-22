@@ -26,7 +26,10 @@
 		07B71D7D243A350500953E25 /* MIDIController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07B71D7B243A350500953E25 /* MIDIController.swift */; };
 		07E6EF302430CC1B0034E485 /* IPLROM_DAT.c in Sources */ = {isa = PBXBuildFile; fileRef = 07E6EF2E2430CC1B0034E485 /* IPLROM_DAT.c */; };
 		07E6EF332430CCAE0034E485 /* CGROM_DAT.c in Sources */ = {isa = PBXBuildFile; fileRef = 07E6EF312430CCAE0034E485 /* CGROM_DAT.c */; };
-		07F4C6C8243065F9002CF5CA /* m68000.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6C6243065F9002CF5CA /* m68000.c */; };
+		DB000000243065F9002CF5CA /* musashi_adapter.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000000243065F9002CF5CA /* musashi_adapter.c */; };
+		DB000001243065F9002CF5CA /* m68kcpu.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000001243065F9002CF5CA /* m68kcpu.c */; };
+		DB000002243065F9002CF5CA /* m68kops.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000002243065F9002CF5CA /* m68kops.c */; };
+		DB000003243065F9002CF5CA /* softfloat.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000003243065F9002CF5CA /* softfloat.c */; };
 		07F4C6DD2430664B002CF5CA /* fmg_wrap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6C92430664A002CF5CA /* fmg_wrap.cpp */; };
 		07F4C6DF2430664B002CF5CA /* fmtimer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6CA2430664A002CF5CA /* fmtimer.cpp */; };
 		07F4C6E12430664B002CF5CA /* opm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6CB2430664A002CF5CA /* opm.cpp */; };
@@ -154,6 +157,10 @@
 		07E6EF2E2430CC1B0034E485 /* IPLROM_DAT.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = IPLROM_DAT.c; sourceTree = "<group>"; };
 		07E6EF312430CCAE0034E485 /* CGROM_DAT.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = CGROM_DAT.c; sourceTree = "<group>"; };
 		07F4C6C5243065F9002CF5CA /* m68000.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = m68000.h; sourceTree = "<group>"; };
+		DA000000243065F9002CF5CA /* musashi_adapter.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = musashi_adapter.c; sourceTree = "<group>"; };
+		DA000001243065F9002CF5CA /* m68kcpu.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = musashi/m68kcpu.c; sourceTree = "<group>"; };
+		DA000002243065F9002CF5CA /* m68kops.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = musashi/m68kops.c; sourceTree = "<group>"; };
+		DA000003243065F9002CF5CA /* softfloat.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = musashi/softfloat/softfloat.c; sourceTree = "<group>"; };
 		07F4C6C6243065F9002CF5CA /* m68000.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = m68000.c; sourceTree = "<group>"; };
 		07F4C6C92430664A002CF5CA /* fmg_wrap.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = fmg_wrap.cpp; sourceTree = "<group>"; };
 		07F4C6CA2430664A002CF5CA /* fmtimer.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = fmtimer.cpp; sourceTree = "<group>"; };
@@ -471,6 +478,10 @@
 		07F86411242F967D00CBB224 /* m68000 */ = {
 			isa = PBXGroup;
 			children = (
+				DA000000243065F9002CF5CA /* musashi_adapter.c */,
+				DA000001243065F9002CF5CA /* m68kcpu.c */,
+				DA000002243065F9002CF5CA /* m68kops.c */,
+				DA000003243065F9002CF5CA /* softfloat.c */,
 				07F4C6C6243065F9002CF5CA /* m68000.c */,
 				07F4C6C5243065F9002CF5CA /* m68000.h */,
 				07F4C679243065E0002CF5CA /* c68k */,
@@ -608,7 +619,6 @@
 			buildRules = (
 			);
 			dependencies = (
-				53685FBC2F2B8F1E00A86652 /* PBXTargetDependency */,
 			);
 			name = "X68000 macOS";
 			productName = "X68000 macOS";
@@ -700,7 +710,10 @@
 				535D07B42E685E2900CF5265 /* GameViewController.swift in Sources */,
 				07F4C7542430667D002CF5CA /* ioc.c in Sources */,
 				07F86410242F94BB00CBB224 /* fake.c in Sources */,
-				07F4C6C8243065F9002CF5CA /* m68000.c in Sources */,
+				DB000000243065F9002CF5CA /* musashi_adapter.c in Sources */,
+				DB000001243065F9002CF5CA /* m68kcpu.c in Sources */,
+				DB000002243065F9002CF5CA /* m68kops.c in Sources */,
+				DB000003243065F9002CF5CA /* softfloat.c in Sources */,
 				07F864B9242F97BE00CBB224 /* joystick.c in Sources */,
 				07A528BD24389F5300AFD00D /* X68MouseController.swift in Sources */,
 				07F863CB242F93EA00CBB224 /* GameScene.swift in Sources */,
@@ -951,8 +964,7 @@
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					"DEBUG=1",
 					"$(inherited)",
-					HAVE_C68K,
-					C68K_NO_JUMP_TABLE,
+					HAVE_MUSASHI,
 					TARGET_MACOS,
 				);
 				GCC_WARN_UNUSED_VALUE = NO;
@@ -973,7 +985,6 @@
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 4.10;
 				OTHER_CFLAGS = "";
-				OTHER_LDFLAGS = "-lc68k_mac_DEBUG";
 				PRODUCT_BUNDLE_IDENTIFIER = NANKIN.X68000;
 				PRODUCT_MODULE_NAME = X68000;
 				PRODUCT_NAME = MPX68K;
@@ -1004,8 +1015,7 @@
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GCC_PREPROCESSOR_DEFINITIONS = (
-					HAVE_C68K,
-					C68K_NO_JUMP_TABLE,
+					HAVE_MUSASHI,
 					TARGET_MACOS,
 				);
 				GCC_WARN_UNUSED_VALUE = NO;
@@ -1026,7 +1036,6 @@
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 4.10;
 				OTHER_CFLAGS = "";
-				OTHER_LDFLAGS = "-lc68k_mac";
 				PRODUCT_BUNDLE_IDENTIFIER = NANKIN.X68000;
 				PRODUCT_MODULE_NAME = X68000;
 				PRODUCT_NAME = MPX68K;

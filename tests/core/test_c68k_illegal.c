@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "c68k/c68k.h"
+#include "test_mpu.h"
 
 static unsigned char mem[0x10000];     /* stored the way the emulator keeps RAM: bytes swapped in pairs */
 static int failures = 0;

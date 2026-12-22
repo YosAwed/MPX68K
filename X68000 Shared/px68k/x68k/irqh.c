@@ -4,7 +4,6 @@
 
 #include "common.h"
 #include "../m68000/m68000.h"
-#include "../m68000/c68k/c68k.h"
 #include "irqh.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,8 +40,8 @@ static void IRQH_LogText(const char* text)
 
 #if defined (HAVE_CYCLONE)
 extern struct Cyclone m68k;
-typedef signed int  FASTCALL C68K_INT_CALLBACK(signed int level);
-#endif /* HAVE_CYCLONE */
+#endif
+typedef int FASTCALL IRQHandler(int level);
 
 	BYTE	IRQH_IRQ[8];
 	void	*IRQH_CallBack[8];
@@ -75,7 +74,7 @@ void IRQH_IRQCallBack(BYTE irq)
 #if 0
 	int i;
 	IRQH_IRQ[irq] = 0;
-	C68k_Set_IRQ(&C68K, 0);
+	m68000_set_irq_line(0, 0);
 	for (i=7; i>0; i--)
 	{
 		if (IRQH_IRQ[i])
@@ -95,8 +94,8 @@ int i;
 
 #if defined (HAVE_CYCLONE)
 	m68k.irq =0;
-#elif defined (HAVE_C68K)
-	C68k_Set_IRQ(&C68K, 0);
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	m68000_set_irq_line(0, 0);
 #endif /* HAVE_C68K */
 
 	for (i=7; i>0; i--)
@@ -105,8 +104,8 @@ int i;
 	    {
 #if defined (HAVE_CYCLONE)
 			m68k.irq = i;
-#elif defined (HAVE_C68K)
-			C68k_Set_IRQ(&C68K, i);
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+			m68000_set_irq_line(i, 0);
 #endif /* HAVE_C68K */
 		return;
 	    }
@@ -153,8 +152,8 @@ void IRQH_Int(BYTE irq, void* handler)
 #if defined (HAVE_CYCLONE)
 
 	        m68k.irq = i;
-#elif defined (HAVE_C68K)
-	        C68k_Set_IRQ(&C68K, i);
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	        m68000_set_irq_line(i, 0);
 #endif /* HAVE_C68K */
 	        return;
 	    }
@@ -181,7 +180,7 @@ signed int  my_irqh_callback(signed int  level)
 	if (IRQH_IRQ[i])
 	{
 	    IRQH_IRQ[level&7] = 0;
-	    C68K_INT_CALLBACK *func = IRQH_CallBack[i];
+	    IRQHandler *func = IRQH_CallBack[i];
 	    vect = (func)(level&7);
 	    break;
 	}
@@ -189,14 +188,14 @@ signed int  my_irqh_callback(signed int  level)
 #endif
 
     int i;
-    C68K_INT_CALLBACK *func = IRQH_CallBack[level&7];
+    IRQHandler *func = IRQH_CallBack[level&7];
     int vect = (func)(level&7);
 #if MPX68K_ENABLE_RUNTIME_FILE_LOGS
     if (s_irqh_log_count < 256) {
-		DWORD pc = C68k_Get_PC(&C68K) & 0x00ffffffU;
+		DWORD pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
 		if (pc < 0x00010000U || vect < 24 || vect > 31) {
-			DWORD sr = C68k_Get_SR(&C68K) & 0xffffU;
-			DWORD a7 = C68k_Get_AReg(&C68K, 7) & 0x00ffffffU;
+			DWORD sr = m68000_get_reg(M68K_SR) & 0xffffU;
+			DWORD a7 = m68000_get_reg(M68K_A7) & 0x00ffffffU;
 			char linebuf[176];
 			snprintf(linebuf, sizeof(linebuf),
 			         "IRQH_ACK line=%d vect=%d pc=$%08X sr=$%04X a7=%08X",
@@ -218,8 +217,8 @@ signed int  my_irqh_callback(signed int  level)
 		{
 #if defined (HAVE_CYCLONE)
 			m68k.irq = i;
-#elif defined (HAVE_C68K)
-	    	C68k_Set_IRQ(&C68K, i);
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	        m68000_set_irq_line(i, 0);
 #endif /* HAVE_C68K */
 			break;
 		}

@@ -27,6 +27,11 @@ enum
 	M68K_A0, M68K_A1, M68K_A2, M68K_A3, M68K_A4, M68K_A5, M68K_A6, M68K_A7
 };
 
+#if defined(HAVE_MUSASHI)
+void m68000_bus_error(UINT32 addr, int write);
+int m68000_bus_error_pending(void);
+#endif
+
 void m68000_init(void);
 void m68000_reset(void);
 void m68000_exit(void);

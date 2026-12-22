@@ -572,8 +572,8 @@ WinX68k_Reset(void)
     m68000_reset();
     m68000_set_reg(M68K_A7, (IPL[0x30001]<<24)|(IPL[0x30000]<<16)|(IPL[0x30003]<<8)|IPL[0x30002]);
     m68000_set_reg(M68K_PC, (IPL[0x30005]<<24)|(IPL[0x30004]<<16)|(IPL[0x30007]<<8)|IPL[0x30006]);
-#elif defined (HAVE_C68K)
-    C68k_Reset(&C68K);
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+    m68000_reset();
 /*
     C68k_Set_Reg(&C68K, C68K_A7, (IPL[0x30001]<<24)|(IPL[0x30000]<<16)|(IPL[0x30003]<<8)|IPL[0x30002]);
     C68k_Set_Reg(&C68K, C68K_PC, (IPL[0x30005]<<24)|(IPL[0x30004]<<16)|(IPL[0x30007]<<8)|IPL[0x30006]);
@@ -590,20 +590,20 @@ WinX68k_Reset(void)
         bool valid_pc = (program_counter != 0);
 
         if (valid_stack && valid_pc) {
-            C68k_Set_AReg(&C68K, 7, stack_pointer);
-            C68k_Set_PC(&C68K, program_counter);
+            m68000_set_reg(M68K_A7, stack_pointer);
+            m68000_set_reg(M68K_PC, program_counter);
         } else {
             // IPL vectors seem invalid - use safe defaults
             printf("WARNING: IPL vectors invalid (SP: 0x%08X, PC: 0x%08X) - using safe defaults\n",
                    stack_pointer, program_counter);
-            C68k_Set_AReg(&C68K, 7, 0x00002000);  // Safe stack pointer in RAM
-            C68k_Set_PC(&C68K, 0x00FE0000);       // Safe program counter in IPL ROM
+            m68000_set_reg(M68K_A7, 0x00002000);  // Safe stack pointer in RAM
+            m68000_set_reg(M68K_PC, 0x00FE0000);       // Safe program counter in IPL ROM
         }
     } else {
         // IPL ROM not loaded - set safe default values to prevent bus error
         printf("WARNING: IPL ROM not loaded during reset - using safe defaults\n");
-        C68k_Set_AReg(&C68K, 7, 0x00002000);  // Safe stack pointer
-        C68k_Set_PC(&C68K, 0x00FE0000);       // Safe program counter
+        m68000_set_reg(M68K_A7, 0x00002000);  // Safe stack pointer
+        m68000_set_reg(M68K_PC, 0x00FE0000);       // Safe program counter
     }
 #endif /* HAVE_C68K */
 
@@ -643,7 +643,7 @@ WinX68k_Reset(void)
     IRQH_Init();
     MIDI_Init();
     //WinDrv_Init();
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	// IPL-ROM-first SCSI boot: IPL ROMに通常起動させ、SASIデバイススキャン時に
 	// SCSIブートセクタを注入する。
 	if ((g_storage_bus_mode == 1 && WinX68k_SCSIMounted(0)) ||
@@ -686,8 +686,8 @@ WinX68k_Reset(void)
 				printf("WinX68k_Reset: vectors SP=$%08X PC=$%08X\n",
 				       (unsigned)sp, (unsigned)pc);
 				if (sp != 0 && pc != 0) {
-					C68k_Set_AReg(&C68K, 7, sp);
-					C68k_Set_PC(&C68K, pc);
+					m68000_set_reg(M68K_A7, sp);
+					m68000_set_reg(M68K_PC, pc);
 				}
 			}
 			s_scsi_ipl_needs_restore = 0;
@@ -848,8 +848,8 @@ WinX68k_Cleanup(void)
     }
 }
 
-// Largest CPU slice between timer/DMA/interrupt checks. c68k only samples
-// IRQs at C68k_Exec boundaries, so this bounds interrupt latency. px68k's
+// Largest CPU slice between timer/DMA/interrupt checks. The CPU samples
+// IRQs at slice boundaries, so this bounds interrupt latency. px68k's
 // value; 1500 only worked while the CPU ran 5x over its nominal clock.
 #define CLOCK_SLICE 200
 
@@ -936,7 +936,7 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
     vline = 0;
     clk_count = -ICount;
     clk_total = WinX68k_FieldCycles10M(&active_vline_total);
-    // c68k counts real 68000 cycles, so the field budget is the 10 MHz
+    // The CPU counts 68000 cycles, so the field budget is the 10 MHz
     // base scaled by clock/10. The timers (usedclk/hclk_line) keep running
     // in 10 MHz base units: usedclk = executed * 10 / clock.
     WinX68k_ClockRatio(clockMHz, &clk_num, &clk_den);
@@ -1042,22 +1042,22 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
             #if defined (HAVE_CYCLONE)
                         m68000_execute(n);
                         m = n;
-#elif defined (HAVE_C68K)
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
                         {
-                            // c68k finishes the instruction that crosses the
+                            // The CPU finishes the instruction that crosses the
                             // budget, so it can run a few cycles past n. Count
                             // what it actually ran; the overrun is taken out of
                             // the rest of the raster (and the field) instead of
                             // speeding the CPU up. A negative return is a
                             // status code (core busy/faulted); count the full
                             // slice then so the field still advances.
-                            s32 ran = C68k_Exec(&C68K, n);
+                            int ran = m68000_execute(n);
                             m = (ran < 0) ? n : (int)ran;
                         }
                         if (SCSI_HasDeferredBoot()) {
                             SCSI_CommitDeferredBoot();
                         } else {
-                            SASI_NotifyCPUAt(C68k_Get_PC(&C68K));
+                            SASI_NotifyCPUAt(m68000_get_reg(M68K_PC));
                         }
 #endif /* HAVE_C68K */
                         m -= m68000_ICountBk;
@@ -1068,7 +1068,7 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
                         ClkUsed -= usedclk*clk_num;
                         ICount -= m;
                         clk_count += m;
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	                        // Lightweight SCSI boot checks (IPL-ROM-first architecture)
 	                        if (g_scsi_boot_pending) {
                             // SCSI_LinkDeviceDriver scans a large guest-RAM range.
@@ -2940,16 +2940,16 @@ static int ms_parse_long_range(const char* text, long minimum, long maximum, lon
     return 1;
 }
 
-#if defined(HAVE_C68K)
-static void ms_step_c68k_instruction(void) {
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+static void ms_step_cpu_instruction(void) {
     // A one-cycle budget retires one instruction because every 68000
     // instruction consumes more than one cycle. Timers intentionally do not
     // advance while the monitor owns the paused CPU.
-    C68k_Exec(&C68K, 1);
+    m68000_execute(1);
     if (SCSI_HasDeferredBoot()) {
         SCSI_CommitDeferredBoot();
     } else {
-        SASI_NotifyCPUAt(C68k_Get_PC(&C68K));
+        SASI_NotifyCPUAt(m68000_get_reg(M68K_PC));
     }
 }
 #endif
@@ -3042,7 +3042,7 @@ static void ms_handle(int fd) {
 
         if (strcmp(cmd,"TRACE")==0 || strcmp(cmd,"TRACER")==0) {
             MS_REQUIRE_STOP_ACK("must PAUSE before TRACE/TRACER");
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
             long count = 16;
             long maximum = (strcmp(cmd,"TRACER")==0) ? 2000 : 4000;
             if (np >= 2 && !ms_parse_long_range(parts[1], 1, maximum, &count)) {
@@ -3050,29 +3050,29 @@ static void ms_handle(int fd) {
             }
             char out[160];
             for (long i = 0; i < count; ++i) {
-                unsigned int pc = C68k_Get_PC(&C68K) & 0x00ffffffU;
+                unsigned int pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
                 unsigned int opcode = cpu_readmem24_word(pc);
                 if (strcmp(cmd,"TRACER")==0) {
                     snprintf(out, sizeof(out),
                              "%06X %04X D0=%08X D1=%08X A0=%08X A1=%08X\n",
-                             pc, opcode, C68k_Get_DReg(&C68K, 0),
-                             C68k_Get_DReg(&C68K, 1), C68k_Get_AReg(&C68K, 0),
-                             C68k_Get_AReg(&C68K, 1));
+                             pc, opcode, m68000_get_reg(M68K_D0),
+                             m68000_get_reg(M68K_D1), m68000_get_reg(M68K_A0),
+                             m68000_get_reg(M68K_A1));
                 } else {
                     snprintf(out, sizeof(out), "%06X %04X\n", pc, opcode);
                 }
                 ms_send(fd, out);
-                ms_step_c68k_instruction();
+                ms_step_cpu_instruction();
             }
             ms_ok(fd); continue;
 #else
-            ms_err(fd,"TRACE/TRACER requires C68K core"); continue;
+            ms_err(fd,"TRACE/TRACER requires CPU stepping support"); continue;
 #endif
         }
 
         if (strcmp(cmd,"STEPTO")==0) {
             MS_REQUIRE_STOP_ACK("must PAUSE before STEPTO");
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
             unsigned int target = 0;
             long maximumSteps = 5000;
             if (np < 2 || !ms_parse_u32_hex(parts[1], &target) || target > 0x00ffffffU) {
@@ -3083,17 +3083,17 @@ static void ms_handle(int fd) {
             }
             long steps = 0;
             while (steps < maximumSteps &&
-                   (C68k_Get_PC(&C68K) & 0x00ffffffU) != target) {
-                ms_step_c68k_instruction();
+                   (m68000_get_reg(M68K_PC) & 0x00ffffffU) != target) {
+                ms_step_cpu_instruction();
                 ++steps;
             }
-            int hit = ((C68k_Get_PC(&C68K) & 0x00ffffffU) == target);
+            int hit = ((m68000_get_reg(M68K_PC) & 0x00ffffffU) == target);
             char out[80];
             snprintf(out, sizeof(out), "hit=%d pc=%06X steps=%ld\n",
-                     hit, C68k_Get_PC(&C68K) & 0x00ffffffU, steps);
+                     hit, m68000_get_reg(M68K_PC) & 0x00ffffffU, steps);
             ms_send(fd, out); ms_ok(fd); continue;
 #else
-            ms_err(fd,"STEPTO requires C68K core"); continue;
+            ms_err(fd,"STEPTO requires CPU stepping support"); continue;
 #endif
         }
 

@@ -17,7 +17,7 @@
 #include "ioc.h"
 #include "sasi.h"
 #include "scsi.h"
-#include "c68k/c68k.h"
+#include "../../X68000 Shared/px68k/m68000/m68000.h"
 
 /* ---- what scsi.c and sasi.c need from the rest of the emulator ---- */
 Win68Conf Config;
@@ -34,13 +34,18 @@ WORD Pal16[65536];
 static int g_bus_mode = 1;
 static int g_mounted[8];
 
-u32 C68k_Get_DReg(c68k_struc *cpu, u32 num) { return cpu->D[num]; }
-u32 C68k_Get_AReg(c68k_struc *cpu, u32 num) { return cpu->A[num]; }
-void C68k_Set_DReg(c68k_struc *cpu, u32 num, u32 val) { cpu->D[num] = val; }
-u32 C68k_Get_SR(c68k_struc *cpu) { (void)cpu; return 0x2000; }
-void C68k_Set_SR(c68k_struc *cpu, u32 val) { (void)cpu; (void)val; }
-void C68k_Set_PC(c68k_struc *cpu, u32 val) { (void)cpu; (void)val; }
-u32 C68k_Get_PC(c68k_struc *cpu) { (void)cpu; return 0; }
+UINT32 m68000_get_reg(int reg)
+{
+    if (reg >= M68K_D0 && reg <= M68K_D7) return C68K.D[reg - M68K_D0];
+    if (reg >= M68K_A0 && reg <= M68K_A7) return C68K.A[reg - M68K_A0];
+    return reg == M68K_SR ? 0x2000 : 0;
+}
+
+void m68000_set_reg(int reg, UINT32 val)
+{
+    if (reg >= M68K_D0 && reg <= M68K_D7) C68K.D[reg - M68K_D0] = val;
+}
+
 void cpu_setOPbase24(DWORD adr) { (void)adr; }
 void Memory_SetSCSIMode(void) {}
 void FASTCALL CRTC_Write(DWORD adr, BYTE data) { (void)adr; (void)data; }

@@ -36,9 +36,8 @@
 #include	<CoreFoundation/CoreFoundation.h>
 #endif
 
-#if defined(HAVE_C68K)
-#include	"../m68000/c68k/c68k.h"
-extern c68k_struc C68K;
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+#include "../m68000/m68000.h"
 #endif
 
 	BYTE	SCSIIPL[0x2000];
@@ -2436,7 +2435,7 @@ static void SCSI_MarkROMBoot(void)
 
 static void SCSI_HandleBoot(void)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	DWORD i;
 	DWORD bootSize;
 	DWORD bootOffset = 0;
@@ -2458,7 +2457,7 @@ static void SCSI_HandleBoot(void)
 		if (!SCSIU_EnsureBootCache()) {
 			printf("SCSI_HandleBoot: SCSI-U boot cache load failed\n");
 			SCSI_LogText("SCSIU_BOOT: boot cache load failed");
-			C68k_Set_DReg(&C68K, 0, 0xFFFFFFFF);
+			m68000_set_reg(M68K_D0, 0xFFFFFFFF);
 			return;
 		}
 	}
@@ -2467,14 +2466,14 @@ static void SCSI_HandleBoot(void)
 	if (SCSI_ImgBuf(0) == NULL || SCSI_ImgSize(0) <= 0) {
 		printf("SCSI_HandleBoot: No HDD image loaded\n");
 		SCSI_LogText("SCSI_BOOT: no HDD image");
-		C68k_Set_DReg(&C68K, 0, 0xFFFFFFFF);
+		m68000_set_reg(M68K_D0, 0xFFFFFFFF);
 		return;
 	}
 	imgBuf = SCSI_ImgBuf(0);
 	imgSize = (DWORD)SCSI_ImgSize(0);
 	if (SCSI_IsBlankImageMounted()) {
 		SCSI_LogText("SCSI_BOOT: image is blank (not formatted)");
-		C68k_Set_DReg(&C68K, 0, 0xFFFFFFFF);
+		m68000_set_reg(M68K_D0, 0xFFFFFFFF);
 		return;
 	}
 
@@ -2557,7 +2556,7 @@ static void SCSI_HandleBoot(void)
 		         "SCSI_BOOT: invalid bootSize=%u offset=0x%X",
 		         (unsigned int)bootSize, (unsigned int)bootOffset);
 		SCSI_LogText(bootLog);
-		C68k_Set_DReg(&C68K, 0, 0xFFFFFFFF);
+		m68000_set_reg(M68K_D0, 0xFFFFFFFF);
 		return;
 	}
 
@@ -2580,10 +2579,10 @@ static void SCSI_HandleBoot(void)
 
 	// Real SCSI IPL passes sector-size code in d5 and target ID in d1.
 	// Some boot sectors rely on these registers before the first IOCS call.
-	C68k_Set_DReg(&C68K, 5, d5Exp);
+	m68000_set_reg(M68K_D5, d5Exp);
 	// Real SCSI IPL passes boot target ID in d1 (ID0 -> $20).  Some boot
 	// sectors reuse this immediately for follow-up IOCS reads.
-	C68k_Set_DReg(&C68K, 1, 0x00000020);
+	m68000_set_reg(M68K_D1, 0x00000020);
 	SCSI_MarkROMBoot();
 
 	printf("SCSI_HandleBoot: Loaded %d bytes from +0x%X to $%06X (d5=%u)\n",
@@ -2620,7 +2619,7 @@ static void SCSI_HandleBoot(void)
 	// Real IPL ROM enables interrupts before jumping to boot code.
 	// Without this, SR=$2700 (IPL=7) masks ALL interrupts and
 	// Human68k hangs in polling loops that expect timer interrupts.
-	C68k_Set_SR(&C68K, 0x2000);  // supervisor mode, IPL=0
+	m68000_set_reg(M68K_SR, 0x2000);  // supervisor mode, IPL=0
 	SCSI_LogText("SCSI_BOOT_SR_FIX set SR=$2000 (IPL=0, interrupts enabled)");
 
 	// Match SCSI_CommitDeferredBoot() so booting via the $EA0020 ROM entry
@@ -2631,7 +2630,7 @@ static void SCSI_HandleBoot(void)
 	SRAM_SetBootDeviceOverride(-1);
 	SASI_ArmSCSIBootIntercept(0);
 
-	C68k_Set_DReg(&C68K, 0, 0);  // d0 = 0 (成功)
+	m68000_set_reg(M68K_D0, 0);  // d0 = 0 (成功)
 #endif
 }
 
@@ -2644,7 +2643,7 @@ static void SCSI_HandleBoot(void)
 // -----------------------------------------------------------------------
 void SCSI_InjectBoot(void)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	DWORD i;
 	DWORD bootSize;
 	DWORD bootOffset = 0;
@@ -2817,7 +2816,7 @@ int SCSI_HasDeferredBoot(void)
 
 void SCSI_CommitDeferredBoot(void)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	char bootLog[192];
 
 	if (!s_scsi_deferred_boot_pending) {
@@ -2827,11 +2826,11 @@ void SCSI_CommitDeferredBoot(void)
 	// Commit after the current C68K slice returns so the core-local PC/BasePC
 	// state cannot be desynchronized by a mid-instruction jump from SASI_Write.
 	Memory_WriteD(0x7D4, SCSI_SYNTH_IOCS_ENTRY);
-	C68k_Set_DReg(&C68K, 0, 0);
-	C68k_Set_DReg(&C68K, 1, 0x00000020);
-	C68k_Set_DReg(&C68K, 5, s_scsi_deferred_d5);
+	m68000_set_reg(M68K_D0, 0);
+	m68000_set_reg(M68K_D1, 0x00000020);
+	m68000_set_reg(M68K_D5, s_scsi_deferred_d5);
 	SCSI_MarkROMBoot();
-	C68k_Set_SR(&C68K, 0x2000);
+	m68000_set_reg(M68K_SR, 0x2000);
 	Memory_SetSCSIMode();
 	// FORMAT.X / SWITCH.X / HDID.X require $ED006F='V' and $ED0070 bit3
 	// (external SCSI) in addition to the $EA0044 "SCSIEX" signature.
@@ -2839,14 +2838,14 @@ void SCSI_CommitDeferredBoot(void)
 	// The intercept fires before the IPL ROM reads $ED0018: end the override
 	// here so SWITCH.X shows the stored BOOT setting.
 	SRAM_SetBootDeviceOverride(-1);
-	C68k_Set_PC(&C68K, s_scsi_deferred_boot_addr);
+	m68000_set_reg(M68K_PC, s_scsi_deferred_boot_addr);
 	cpu_setOPbase24(s_scsi_deferred_boot_addr);
 
 	snprintf(bootLog, sizeof(bootLog),
 	         "SCSI_INJECT_COMMIT: addr=$%06X d5=%u sr=$%04X",
 	         (unsigned int)s_scsi_deferred_boot_addr,
 	         (unsigned int)s_scsi_deferred_d5,
-	         (unsigned int)(C68k_Get_SR(&C68K) & 0xffff));
+	         (unsigned int)(m68000_get_reg(M68K_SR) & 0xffff));
 	SCSI_LogText(bootLog);
 
 	s_scsi_deferred_boot_pending = 0;
@@ -2976,13 +2975,13 @@ static DWORD SCSI_TransferDataTarget(int id, BYTE cmd, DWORD d2, DWORD d3, DWORD
 
 static void SCSI_HandleIOCS(BYTE cmd)
 {
-#if defined(HAVE_C68K)
-	DWORD d2 = C68k_Get_DReg(&C68K, 2);
-	DWORD d3 = C68k_Get_DReg(&C68K, 3);
-	DWORD d4 = C68k_Get_DReg(&C68K, 4);
-	DWORD d5 = C68k_Get_DReg(&C68K, 5);
-	DWORD d1 = C68k_Get_DReg(&C68K, 1);
-	DWORD a1 = C68k_Get_AReg(&C68K, 1);
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	DWORD d2 = m68000_get_reg(M68K_D2);
+	DWORD d3 = m68000_get_reg(M68K_D3);
+	DWORD d4 = m68000_get_reg(M68K_D4);
+	DWORD d5 = m68000_get_reg(M68K_D5);
+	DWORD d1 = m68000_get_reg(M68K_D1);
+	DWORD a1 = m68000_get_reg(M68K_A1);
 	DWORD result = 0xFFFFFFFF;
 	DWORD i;
 	int target;
@@ -3008,7 +3007,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		         "SCSI_IOCS cmd=$%02X d4=%08X -> no device at this ID",
 		         cmd, (unsigned int)d4);
 		SCSI_LogText(logLine);
-		C68k_Set_DReg(&C68K, 0, 0xFFFFFFFF);
+		m68000_set_reg(M68K_D0, 0xFFFFFFFF);
 		return;
 	}
 
@@ -3101,7 +3100,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 				         (unsigned int)d4,
 				         (unsigned int)d5);
 				SCSI_LogText(logLine);
-				C68k_Set_DReg(&C68K, 2, 0);
+				m68000_set_reg(M68K_D2, 0);
 				result = 0;
 				break;
 			}
@@ -3186,7 +3185,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 				         (unsigned int)d4,
 				         (unsigned int)d5);
 				SCSI_LogText(logLine);
-				C68k_Set_DReg(&C68K, 2, 0);
+				m68000_set_reg(M68K_D2, 0);
 				result = 0;
 				break;
 			}
@@ -3669,7 +3668,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		// Return d0=1 (non-zero) so CC fix sets Z=0; probe code that uses
 		// BEQ/BNE after TRAP #15 won't mis-branch on Z=1 from d0=0.
 		if ((d1 & 0xFFFF) == 0x81A6) {
-			C68k_Set_DReg(&C68K, 1, (d1 & 0xFFFF0000U) | 0x0001U);
+			m68000_set_reg(M68K_D1, (d1 & 0xFFFF0000U) | 0x0001U);
 			result = 1;
 #if MPX68K_ENABLE_RUNTIME_FILE_LOGS
 			// DEBUG: dump probe return PC and machine code (bypass log limit)
@@ -3677,10 +3676,10 @@ static void SCSI_HandleIOCS(BYTE cmd)
 				static int s_a0_probe_dumps = 0;
 				if (s_a0_probe_dumps < 3) {
 					s_a0_probe_dumps++;
-					DWORD sp = C68k_Get_AReg(&C68K, 7);
+					DWORD sp = m68000_get_reg(M68K_A7);
 					DWORD retPC = Memory_ReadD(sp + 14) & 0x00FFFFFFU;
-					DWORD d0val = C68k_Get_DReg(&C68K, 0);
-					DWORD d1val = C68k_Get_DReg(&C68K, 1);
+					DWORD d0val = m68000_get_reg(M68K_D0);
+					DWORD d1val = m68000_get_reg(M68K_D1);
 					WORD srVal = Memory_ReadW(sp + 12);
 					char probePath[512];
 					SCSI_GetLogPath(probePath, sizeof(probePath));
@@ -4079,7 +4078,7 @@ static void SCSI_HandleIOCS(BYTE cmd)
 		break;
 	}
 
-	C68k_Set_DReg(&C68K, 0, result);
+	m68000_set_reg(M68K_D0, result);
 
 	snprintf(logLine, sizeof(logLine),
 	         "SCSI_IOCS cmd=$%02X d2=%08X d3=%08X d4=%08X d5=%08X a1=%08X d0=%08X",
@@ -4193,13 +4192,13 @@ void FASTCALL SCSI_Write(DWORD adr, BYTE data)
 	//  - 合成ROM経路: $E9F800
 	//  - 実ROM互換経路: $E96020
 	if (adr == 0x00e9f800 || adr == 0x00e96020) {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 		if (data != 0xff) {
-			DWORD d2 = C68k_Get_DReg(&C68K, 2);
-			DWORD d3 = C68k_Get_DReg(&C68K, 3);
-			DWORD d4 = C68k_Get_DReg(&C68K, 4);
-			DWORD d5 = C68k_Get_DReg(&C68K, 5);
-			DWORD a1 = C68k_Get_AReg(&C68K, 1);
+			DWORD d2 = m68000_get_reg(M68K_D2);
+			DWORD d3 = m68000_get_reg(M68K_D3);
+			DWORD d4 = m68000_get_reg(M68K_D4);
+			DWORD d5 = m68000_get_reg(M68K_D5);
+			DWORD a1 = m68000_get_reg(M68K_A1);
 			if (s_last_iocs_sig_valid &&
 			    s_last_iocs_sig_cmd == data &&
 			    s_last_iocs_sig_d2 == d2 &&
@@ -4243,7 +4242,7 @@ void FASTCALL SCSI_Write(DWORD adr, BYTE data)
 		} else {
 			s_scsi_boot_activity = 1;
 			SCSI_HandleIOCS(data);
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 			// ── TRAP #15 条件コード修正 ──
 			// TRAP #15 ディスパッチャ ($EA0088) は RTE で復帰するため、
 			// IOCS ハンドラが設定した d0 の結果が条件コードに反映されない。
@@ -4259,10 +4258,10 @@ void FASTCALL SCSI_Write(DWORD adr, BYTE data)
 			//   SP+12: 例外 SR (2 bytes)
 			//   SP+14: 例外 PC (4 bytes)
 			{
-				DWORD sp = C68k_Get_AReg(&C68K, 7);
+				DWORD sp = m68000_get_reg(M68K_A7);
 				DWORD retAddr = Memory_ReadD(sp) & 0x00FFFFFFU;
 				if (retAddr == 0x00EA00B4U) {
-					DWORD d0 = C68k_Get_DReg(&C68K, 0);
+					DWORD d0 = m68000_get_reg(M68K_D0);
 					WORD savedSR = Memory_ReadW(sp + 12);
 					// CC ビットをクリア (N=3, Z=2, V=1, C=0)
 					savedSR &= ~0x000FU;
@@ -4290,19 +4289,19 @@ void FASTCALL SCSI_Write(DWORD adr, BYTE data)
 		if (!s_scsi_dev_linked) {
 			return;
 		}
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 		if (data == 0x02) {
 			s_scsi_driver_activity = 1;
-			s_scsi_dev_reqpkt = SCSI_Mask24(C68k_Get_AReg(&C68K, 5));
+			s_scsi_dev_reqpkt = SCSI_Mask24(m68000_get_reg(M68K_A5));
 			// Log caller + dump kernel code once
 			{
 				static int s_devtrap_log_count = 0;
 				static int s_kernel_dumped = 0;
 				if (s_devtrap_log_count < 60) {
-					DWORD sp = C68k_Get_AReg(&C68K, 7) & 0x00FFFFFFU;
+					DWORD sp = m68000_get_reg(M68K_A7) & 0x00FFFFFFU;
 					DWORD ret1 = Memory_ReadD(sp) & 0x00FFFFFFU;
 					DWORD ret2 = Memory_ReadD(sp + 4) & 0x00FFFFFFU;
-					DWORD sr = C68k_Get_SR(&C68K);
+					DWORD sr = m68000_get_reg(M68K_SR);
 					// Deep stack: SP+8..+33=pkt(26), +34/+38/+42=saved regs, +46=caller
 					DWORD deep_caller = Memory_ReadD(sp + 46) & 0x00FFFFFFU;
 					DWORD deep_caller2 = Memory_ReadD(sp + 50) & 0x00FFFFFFU;
@@ -4768,7 +4767,7 @@ static void SCSI_HandleDeviceCommandImpl(void);
 
 static void SCSI_HandleDeviceCommand(void)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	// Human68k polls MEDIACHECK (cmd=1) and IOCTL sub=9 (cmd=5) endlessly
 	// while idle; after a few rounds, mute them so the log limit is spent on
 	// the operations we actually want to trace (e.g. FORMAT.X).
@@ -4795,7 +4794,7 @@ static void SCSI_HandleDeviceCommand(void)
 
 static void SCSI_HandleDeviceCommandImpl(void)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	DWORD reqpkt = s_scsi_dev_reqpkt;
 	BYTE pktLen;
 	BYTE cmd;
@@ -6308,7 +6307,7 @@ int SCSI_HasDriverActivity(void)
 
 void SCSI_LinkDeviceDriver(void)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	DWORD addr;
 	DWORD devAddr = 0;
 	DWORD nextPtr;

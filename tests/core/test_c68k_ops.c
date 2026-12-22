@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "c68k/c68k.h"
+#include "test_mpu.h"
 
 static unsigned char mem[0x10000];     /* bytes swapped in pairs, as the emulator keeps RAM */
 static int failures = 0;
@@ -55,6 +55,41 @@ static void step(void) { C68k_Exec(&C68K, 1); }
 static u32 ccr(void) { return C68k_Get_SR(&C68K) & 0x1f; }
 
 enum { C = 1, V = 2, Z = 4, N = 8, X = 0x10 };
+
+#ifdef HAVE_MUSASHI
+/* Use one-bit operations as an independent oracle for ASR D1,D0.
+ * Negative operands keep shifting out ones even beyond the operand width. */
+static int check_asr(unsigned size)
+{
+    unsigned width = 8u << size;
+    u32 sign = 1u << (width - 1);
+    u32 mask = sign | (sign - 1);
+    setup(0xe220 | (size << 6), 0);
+    for (unsigned byte = 0; byte < 256; byte++) {
+        u32 input = (0xa55a0000u & ~mask) | ((mask / 255) * byte);
+        for (unsigned count = 0; count < 64; count++) {
+            u32 value = input & mask, carry = 0;
+            for (unsigned n = 0; n < count; n++) {
+                carry = value & 1;
+                value = (value >> 1) | (value & sign);
+            }
+            u32 flags = (value & sign ? N : 0) | (!value ? Z : 0) |
+                        (!count ? X : carry ? X | C : 0);
+            m68000_set_reg(M68K_PC, CODE);
+            m68000_set_reg(M68K_SR, 0x271f);
+            m68000_set_reg(M68K_D0, input);
+            m68000_set_reg(M68K_D1, count);
+            int cycles = m68000_execute(1);
+            if (m68000_get_reg(M68K_D0) != ((input & ~mask) | value) ||
+                ccr() != flags || cycles != (int)((size == 2 ? 8 : 6) + 2 * count)) {
+                printf("ASR width=%u input=%08x count=%u\n", width, input, count);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+#endif
 
 int main(void)
 {
@@ -236,6 +271,72 @@ int main(void)
     C68k_Set_DReg(&C68K, 1, 1);
     step();
     CHECK(ccr() == (Z | V), "divs overflow to $8000: Z set");
+
+#ifdef HAVE_MUSASHI
+    CHECK(check_asr(0), "ASR.b: result, flags and clocks for all counts");
+    CHECK(check_asr(1), "ASR.w: result, flags and clocks for all counts");
+    CHECK(check_asr(2), "ASR.l: result, flags and clocks for all counts");
+
+    setup(0x80c1, 0);
+    m68000_set_reg(M68K_D0, 250901753);
+    m68000_set_reg(M68K_D1, 56771);
+    CHECK(m68000_execute(1) == 124, "DIVU: variable division time");
+    setup(0x80c1, 0);
+    m68000_set_reg(M68K_D0, 65536);
+    m68000_set_reg(M68K_D1, 1);
+    CHECK(m68000_execute(1) == 10, "DIVU: early overflow");
+    setup(0x81c1, 0);
+    m68000_set_reg(M68K_D0, 0x80000000);
+    m68000_set_reg(M68K_D1, 1);
+    CHECK(m68000_execute(1) == 18, "DIVS: negative absolute overflow");
+    setup(0x81c1, 0);
+    m68000_set_reg(M68K_D0, 32768);
+    m68000_set_reg(M68K_D1, 1);
+    CHECK(m68000_execute(1) == 148 && ccr() == (Z | V),
+          "DIVS: signed overflow completes the division");
+    setup(0x80fc, 0);                 /* DIVU #0,D0 */
+    CHECK(m68000_execute(1) == 42 && peek16(0x7ffe) == CODE + 4,
+          "DIVU: divide by zero includes operand fetch and saves next PC");
+
+    setup(0x4e90, 0);                 /* JSR (A0) */
+    poke32(3 * 4, 0x700);
+    m68000_set_reg(M68K_A0, 0x1001);
+    step();
+    CHECK(m68000_get_reg(M68K_PC) == 0x700 && m68000_get_reg(M68K_A7) == 0x7ff2 &&
+          peek16(0x7ff2) == 0x4e9e && peek16(0x7ff6) == 0x1001 &&
+          peek16(0x7ffe) == 0xffd, "odd JSR: fault before pushing return PC");
+
+    setup(0x2100, 0);                 /* MOVE.L D0,-(A0) */
+    poke32(3 * 4, 0x700);
+    m68000_set_reg(M68K_A0, 0x1003);
+    m68000_set_reg(M68K_D0, 0x80000000);
+    step();
+    CHECK(m68000_get_reg(M68K_A0) == 0x1001 && peek16(0x7ff6) == 0x1001 &&
+          peek16(0x7ffe) == CODE + 2 && (peek16(0x7ffa) & N),
+          "odd MOVE.L: low-word predecrement and flags precede the fault");
+
+    /* One instruction must stop at the exception entry, even on BSD where
+     * the address-error handler returns through siglongjmp. */
+    setup(0x3010, 0);                 /* MOVE.W (A0),D0 */
+    poke32(3 * 4, 0x700);
+    poke16(0x700, 0x7001);            /* MOVEQ #1,D0 */
+    m68000_set_reg(M68K_A0, 0x1001);
+    step();
+    CHECK(m68000_get_reg(M68K_PC) == 0x700 && m68000_get_reg(M68K_D0) == 0,
+          "address error: stop at vector 3 before executing the handler");
+    CHECK(m68000_get_reg(M68K_A7) == 0x7ff2 && peek16(0x7ff2) == 0x3015 &&
+          peek16(0x7ff6) == 0x1001 && peek16(0x7ff8) == 0x3010 &&
+          peek16(0x7ffe) == CODE, "address error: 68000 read frame and bus PC");
+
+    setup(0x4e71, 0);                 /* NOP */
+    poke32(9 * 4, 0x700);
+    m68000_set_reg(M68K_SR, 0xa700);
+    step();
+    CHECK(m68000_get_reg(M68K_PC) == 0x700 && m68000_get_reg(M68K_SR) == 0x2700,
+          "trace: take vector 9 and clear T");
+    CHECK(m68000_get_reg(M68K_A7) == 0x7ffa && peek16(0x7ffa) == 0xa700 &&
+          peek16(0x7ffe) == CODE + 2, "trace: save T and next PC");
+#endif
 
     if (failures) {
         printf("%d test(s) failed\n", failures);

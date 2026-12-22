@@ -27,10 +27,6 @@
 #include "tvram.h"
 
 #include "fmg_wrap.h"
-#if defined(HAVE_C68K)
-#include "../m68000/c68k/c68k.h"
-extern c68k_struc C68K;
-#endif
 #include <stdarg.h>
 
 void AdrError(DWORD, DWORD);
@@ -64,8 +60,8 @@ static BYTE rm_dma(DWORD addr);
 // CPU's bus error exception.
 static int s_dma_access = 0;
 
-// The 68000 aborts an instruction at the bus cycle that faults, but c68k
-// raises the exception only once the instruction ends (C68K.BusError), so the
+// The 68000 aborts an instruction at the bus cycle that faults, but the cores
+// raise the exception only once the instruction ends, so the
 // rest of that instruction's bus cycles would still run: MOVE.L to $EB07FE
 // faulted on its first word and then wrote $EB0800, and MOVE.W $EB0000,<ea>
 // wrote $FFFF to <ea>. While a CPU bus error is pending, the cpu_* entry
@@ -75,7 +71,9 @@ static int s_dma_access = 0;
 static int
 cpu_cycle_aborted(void)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_MUSASHI)
+    return m68000_bus_error_pending();
+#elif defined(HAVE_C68K)
 	return C68K.BusError != 0;
 #else
 	return 0;
@@ -270,7 +268,7 @@ Memory_LogReadWord24(DWORD addr)
 static void
 Memory_LogQueueWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	DWORD bca;
 	DWORD bcc;
 	DWORD pc;
@@ -284,10 +282,10 @@ Memory_LogQueueWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 	if (addr < 0x00000bc6U || addr > 0x00000bcfU) {
 		return;
 	}
-	pc = C68k_Get_PC(&C68K) & 0x00ffffffU;
-	a0 = C68k_Get_AReg(&C68K, 0) & 0x00ffffffU;
-	a1 = C68k_Get_AReg(&C68K, 1) & 0x00ffffffU;
-	a7 = C68k_Get_AReg(&C68K, 7) & 0x00ffffffU;
+	pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
+	a0 = m68000_get_reg(M68K_A0) & 0x00ffffffU;
+	a1 = m68000_get_reg(M68K_A1) & 0x00ffffffU;
+	a7 = m68000_get_reg(M68K_A7) & 0x00ffffffU;
 	bca = (DWORD)Memory_LogReadWord24(0x00000bca);
 	bcc = Memory_LogReadLong24(0x00000bcc) & 0x00ffffffU;
 	Memory_LogRuntimeEvent(
@@ -312,7 +310,7 @@ Memory_LogQueueWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 static void
 Memory_LogSysPtrWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	DWORD pc;
 	DWORD a7;
 	DWORD d0;
@@ -332,10 +330,10 @@ Memory_LogSysPtrWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 		return;
 	}
 
-	pc = C68k_Get_PC(&C68K) & 0x00ffffffU;
-	a7 = C68k_Get_AReg(&C68K, 7) & 0x00ffffffU;
-	d0 = C68k_Get_DReg(&C68K, 0);
-	d1 = C68k_Get_DReg(&C68K, 1);
+	pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
+	a7 = m68000_get_reg(M68K_A7) & 0x00ffffffU;
+	d0 = m68000_get_reg(M68K_D0);
+	d1 = m68000_get_reg(M68K_D1);
 	ptr1c18 = Memory_LogReadLong24(0x00001c18U);
 	ptr1c6a = Memory_LogReadLong24(0x00001c6aU);
 	ptr1c98 = Memory_LogReadLong24(0x00001c98U);
@@ -365,7 +363,7 @@ Memory_LogSysPtrWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 static void
 Memory_LogStackSlotWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	DWORD pc;
 	DWORD d0;
 	DWORD d1;
@@ -385,14 +383,14 @@ Memory_LogStackSlotWriteWatch(DWORD addr, BYTE oldVal, BYTE newVal)
 		return;
 	}
 
-	pc = C68k_Get_PC(&C68K) & 0x00ffffffU;
-	d0 = C68k_Get_DReg(&C68K, 0);
-	d1 = C68k_Get_DReg(&C68K, 1);
-	d2 = C68k_Get_DReg(&C68K, 2);
-	a0 = C68k_Get_AReg(&C68K, 0) & 0x00ffffffU;
-	a1 = C68k_Get_AReg(&C68K, 1) & 0x00ffffffU;
-	a6 = C68k_Get_AReg(&C68K, 6) & 0x00ffffffU;
-	a7 = C68k_Get_AReg(&C68K, 7) & 0x00ffffffU;
+	pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
+	d0 = m68000_get_reg(M68K_D0);
+	d1 = m68000_get_reg(M68K_D1);
+	d2 = m68000_get_reg(M68K_D2);
+	a0 = m68000_get_reg(M68K_A0) & 0x00ffffffU;
+	a1 = m68000_get_reg(M68K_A1) & 0x00ffffffU;
+	a6 = m68000_get_reg(M68K_A6) & 0x00ffffffU;
+	a7 = m68000_get_reg(M68K_A7) & 0x00ffffffU;
 	m692a = Memory_LogReadLong24(0x0000692aU);
 	m692e = Memory_LogReadLong24(0x0000692eU);
 
@@ -438,7 +436,7 @@ static BYTE  s_iocsvec_hardpin[256]; /* 1 = hard-pin (always restore on any chan
 static inline void
 Memory_VecPostWriteCheck(DWORD addr)
 {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	if (!s_excvec_guard_active) return;
 	addr &= 0x00ffffffU;
 
@@ -500,7 +498,7 @@ Memory_VecPostWriteCheck(DWORD addr)
 	MEM[(vecAddr + 3) ^ 1] = (BYTE)(restore & 0xFF);
 
 	if (s_excvec_watch_count < 128) {
-		DWORD pc = C68k_Get_PC(&C68K) & 0x00ffffffU;
+		DWORD pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
 		Memory_LogRuntimeEvent(
 		    "%s_RESTORED idx=%02X was=%08X saved=%08X pc=%08X",
 		    tag, (unsigned int)((vecAddr - (tag[0]=='I' ? 0x400U : 0)) >> 2),
@@ -684,11 +682,11 @@ wm_buserr(DWORD addr, BYTE val)
 	addr &= 0x00ffffffU;
 	// ROM write cycles are ignored on real hardware; don't raise false bus errors.
 	if (addr >= 0x00f00000U && addr <= 0x00ffffffU) {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 		if (s_rom_write_ignored_count < 16) {
 			Memory_LogRuntimeEvent("ROM_WRITE_IGNORED adr=%08X pc=%08X val=%02X",
 			                      (unsigned int)addr,
-			                      (unsigned int)(C68k_Get_PC(&C68K) & 0x00ffffffU),
+			                      (unsigned int)(m68000_get_reg(M68K_PC) & 0x00ffffffU),
 			                      (unsigned int)val);
 		}
 #endif
@@ -974,15 +972,27 @@ midi_second_board(DWORD addr)
 	return addr >= 0x00eafa10 && addr < 0x00eafa20;
 }
 
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+static void report_bus_error(DWORD addr, int write)
+{
+#if defined(HAVE_MUSASHI)
+    m68000_bus_error(addr, write);
+#else
+    (void)write;
+    C68k_Bus_Error(&C68K, addr);
+#endif
+}
+#endif
+
 static BYTE
 rm_midi(DWORD addr)
 {
 	if (addr >= 0x00eafa01 && addr < 0x00eafa10) {
 		return MIDI_Read(addr);
 	}
-#if defined(HAVE_C68K)
-	if (midi_second_board(addr)) {
-		C68k_Bus_Error(&C68K, addr);
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	if (!s_dma_access && midi_second_board(addr)) {
+		report_bus_error(addr, 0);
 	}
 #endif
 	return 0xff;
@@ -995,9 +1005,9 @@ wm_midi(DWORD addr, BYTE val)
 		MIDI_Write(addr, val);
 		return;
 	}
-#if defined(HAVE_C68K)
-	if (midi_second_board(addr)) {
-		C68k_Bus_Error(&C68K, addr);
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	if (!s_dma_access && midi_second_board(addr)) {
+		report_bus_error(addr, 1);
 	}
 #endif
 	(void)addr;
@@ -1031,9 +1041,9 @@ rm_bg(DWORD addr)
 			BusErrFlag = 1;
 			BusErrAdr = addr;
 		}
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 		else {
-			C68k_Bus_Error(&C68K, addr);
+			report_bus_error(addr, 0);
 		}
 #endif
 		return 0xff;
@@ -1049,9 +1059,9 @@ wm_bg(DWORD addr, BYTE val)
 			BusErrFlag = 2;
 			BusErrAdr = addr;
 		}
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 		else {
-			C68k_Bus_Error(&C68K, addr);
+			report_bus_error(addr, 1);
 		}
 #endif
 		return;
@@ -1077,8 +1087,8 @@ void Memory_Init(void)
 //        cpu_setOPbase24((DWORD)C68k_Get_Reg(&C68K, C68K_PC));
 #if defined (HAVE_CYCLONE)
 	cpu_setOPbase24((DWORD)m68000_get_reg(M68K_PC));
-#elif defined (HAVE_C68K)
-    cpu_setOPbase24((DWORD)C68k_Get_PC(&C68K));
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+    cpu_setOPbase24((DWORD)m68000_get_reg(M68K_PC));
 #endif /* HAVE_C68K */
 }
 
@@ -1256,8 +1266,8 @@ AdrError(DWORD adr, DWORD unknown)
 
 	(void)adr;
 	(void)unknown;
-#if defined(HAVE_C68K)
-	pc = C68k_Get_PC(&C68K);
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	pc = m68000_get_reg(M68K_PC);
 #endif
 	if (s_adr_error_count < 256 || (s_adr_error_count & 0xffU) == 0) {
 		Memory_LogRuntimeEvent("ADR_ERROR adr=%08X pc=%08X", (unsigned int)adr, (unsigned int)pc);
@@ -1265,25 +1275,25 @@ AdrError(DWORD adr, DWORD unknown)
 			Memory_LogRuntimeEvent("ADR_ERROR (repeats throttled; logging every 256th)");
 		}
 	}
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	if (s_adr_error_detail_count < 8) {
 		BYTE logDump[16];
-		DWORD a0 = C68k_Get_AReg(&C68K, 0);
-		DWORD a1 = C68k_Get_AReg(&C68K, 1);
-		DWORD a2 = C68k_Get_AReg(&C68K, 2);
-		DWORD a3 = C68k_Get_AReg(&C68K, 3);
-		DWORD a4 = C68k_Get_AReg(&C68K, 4);
-		DWORD a5 = C68k_Get_AReg(&C68K, 5);
-		DWORD a6 = C68k_Get_AReg(&C68K, 6);
-		DWORD a7 = C68k_Get_AReg(&C68K, 7);
-		DWORD d0 = C68k_Get_DReg(&C68K, 0);
-		DWORD d1 = C68k_Get_DReg(&C68K, 1);
-		DWORD d2 = C68k_Get_DReg(&C68K, 2);
-		DWORD d3 = C68k_Get_DReg(&C68K, 3);
-		DWORD d4 = C68k_Get_DReg(&C68K, 4);
-		DWORD d5 = C68k_Get_DReg(&C68K, 5);
-		DWORD d6 = C68k_Get_DReg(&C68K, 6);
-		DWORD d7 = C68k_Get_DReg(&C68K, 7);
+		DWORD a0 = m68000_get_reg(M68K_A0);
+		DWORD a1 = m68000_get_reg(M68K_A1);
+		DWORD a2 = m68000_get_reg(M68K_A2);
+		DWORD a3 = m68000_get_reg(M68K_A3);
+		DWORD a4 = m68000_get_reg(M68K_A4);
+		DWORD a5 = m68000_get_reg(M68K_A5);
+		DWORD a6 = m68000_get_reg(M68K_A6);
+		DWORD a7 = m68000_get_reg(M68K_A7);
+		DWORD d0 = m68000_get_reg(M68K_D0);
+		DWORD d1 = m68000_get_reg(M68K_D1);
+		DWORD d2 = m68000_get_reg(M68K_D2);
+		DWORD d3 = m68000_get_reg(M68K_D3);
+		DWORD d4 = m68000_get_reg(M68K_D4);
+		DWORD d5 = m68000_get_reg(M68K_D5);
+		DWORD d6 = m68000_get_reg(M68K_D6);
+		DWORD d7 = m68000_get_reg(M68K_D7);
 		DWORD a0m = a0 & 0x00ffffffU;
 		DWORD a0even = a0m & ~1U;
 		DWORD vec7d4 = Memory_LogReadLong24(0x000007d4) & 0x00ffffffU;
@@ -1469,8 +1479,8 @@ BusError(DWORD adr, DWORD unknown)
 
 	(void)adr;
 	(void)unknown;
-#if defined(HAVE_C68K)
-	pc = C68k_Get_PC(&C68K);
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+	pc = m68000_get_reg(M68K_PC);
 #endif
 
 	// Suppress frequent SCSI-related BusError logs (normal when SCSI not connected)
@@ -1481,13 +1491,13 @@ BusError(DWORD adr, DWORD unknown)
 	                      (unsigned int)logAddr, (unsigned int)BusErrFlag,
 	                      (unsigned int)pc, (unsigned int)(isScsiRange ? 1 : 0));
 	if (!isScsiRange) {
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 		if (s_buserr_detail_count < 32) {
-			DWORD sr = C68k_Get_SR(&C68K);
-			DWORD d0 = C68k_Get_DReg(&C68K, 0);
-			DWORD d1 = C68k_Get_DReg(&C68K, 1);
-			DWORD d2 = C68k_Get_DReg(&C68K, 2);
-			DWORD a7 = C68k_Get_AReg(&C68K, 7);
+			DWORD sr = m68000_get_reg(M68K_SR);
+			DWORD d0 = m68000_get_reg(M68K_D0);
+			DWORD d1 = m68000_get_reg(M68K_D1);
+			DWORD d2 = m68000_get_reg(M68K_D2);
+			DWORD a7 = m68000_get_reg(M68K_A7);
 			p6logd("BusError: %x (flag=%d pc=%08x sr=%04x d0=%08x d1=%08x d2=%08x a7=%08x)\n",
 			       logAddr, BusErrFlag, pc, (unsigned int)(sr & 0xffff),
 			       d0, d1, d2, a7);

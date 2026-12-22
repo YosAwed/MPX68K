@@ -12,7 +12,20 @@
 #include "common.h"
 #include "crtc_timing.h"
 #include "dmac.h"
-#include "c68k/c68k.h"
+#define TEST_DEVICE_MEMORY
+#include "test_mpu.h"
+#ifdef HAVE_C68K
+#include "../../X68000 Shared/px68k/m68000/m68000.h"
+/* The standalone memory-map fixture links C68K without the app wrapper. */
+UINT32 m68000_get_reg(int reg)
+{
+    if (reg == M68K_PC) return C68k_Get_PC(&C68K);
+    if (reg == M68K_SR) return C68k_Get_SR(&C68K);
+    if (reg >= M68K_A0 && reg <= M68K_A7) return C68k_Get_AReg(&C68K, reg - M68K_A0);
+    if (reg >= M68K_D0 && reg <= M68K_D7) return C68k_Get_DReg(&C68K, reg - M68K_D0);
+    return 0;
+}
+#endif
 
 static int failures = 0;
 
