@@ -29,6 +29,7 @@ Host-side unit tests for the C emulation core live in `tests/core/` and run
 on any platform with a C compiler (no Xcode required). CI runs them on Linux:
 ```bash
 make -C tests/core
+make -C tests/core musashi
 ```
 
 ### Dependencies

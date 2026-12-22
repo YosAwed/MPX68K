@@ -568,6 +568,7 @@ tools/release/make-dmg.sh
 ```bash
 # Emulation-core unit tests (any platform with a C compiler; CI runs them on Linux)
 make -C tests/core
+make -C tests/core musashi
 ```
 CI (GitHub Actions) runs the core tests on Linux and builds the macOS app on every push and pull request.
 

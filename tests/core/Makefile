@@ -150,14 +150,17 @@ run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp tes
 clean:
 	rm -f test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep $(MUSASHI_TESTS) test_musashi_singlestep _test_image.d88
 
-# Opt-in comparison targets. Use the same fixtures as C68K.
+# The core the macOS app runs, on the same fixtures as C68K. CI runs `musashi`.
 MUSASHI = $(PX68K)/m68000/musashi
 MUSASHI_SRC = "$(PX68K)/m68000/musashi_adapter.c" "$(MUSASHI)/m68kcpu.c" \
     "$(MUSASHI)/m68kops.c" "$(MUSASHI)/softfloat/softfloat.c"
 MUSASHI_TESTS = test_musashi_ops test_musashi_illegal test_musashi_buserr test_musashi_sprite
 .PHONY: musashi musashi-singlestep $(MUSASHI_TESTS) test_musashi_singlestep
 test_musashi_ops test_musashi_illegal test_musashi_buserr test_musashi_singlestep: test_musashi_%: test_c68k_%.c
-	$(CC) $(CFLAGS) -DHAVE_MUSASHI -O2 -o $@ $< $(MUSASHI_SRC) -lm -lz
+	$(CC) $(CFLAGS) -DHAVE_MUSASHI -O2 -o $@ $< $(MUSASHI_SRC) -lm $(MUSASHI_LIBS)
+
+# Only the vector runner reads .json.gz files.
+test_musashi_singlestep: MUSASHI_LIBS = -lz
 
 test_musashi_sprite:
 	$(CC) $(CFLAGS) -DHAVE_MUSASHI -I "$(PX68K)/fmgen" -o $@ test_sprite_decode.c \

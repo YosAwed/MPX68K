@@ -548,6 +548,7 @@ tools/release/make-dmg.sh
 ```bash
 # エミュレーションコアのユニットテスト（C コンパイラがあればどの環境でも可。CI は Linux で実行）
 make -C tests/core
+make -C tests/core musashi
 ```
 CI（GitHub Actions）は、push とプルリクエストのたびに Linux でコアのテストを実行し、macOS アプリをビルドします。
 
