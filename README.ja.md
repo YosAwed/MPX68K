@@ -578,7 +578,7 @@ CI（GitHub Actions）は、push とプルリクエストのたびに Linux で�
 - **px68k**（hissorii/px68k）— 上流のエミュレータコア。Kenjo 氏の WinX68k（けろぴー）から派生しています。
 - **[Musashi](https://github.com/kstenerud/Musashi)** — Karl Stenerud. 同梱のソースにライセンス表記があります。
 - **C68K**（Stephane Dallongeville 氏）— MC68000 CPU エミュレータ。GPL-2.0-or-later（`LICENSES/GPL-2.0.txt` を参照）。
-- **fmgen**（cisc 氏）— FM/PSG 音源の実装。
+- **fmgen** — FM/PSG 音源の実装。Copyright (C) cisc 1998, 2003. px68k / MPX68K 用に改変しています。[原文の利用条件（EUC-JP）](X68000%20Shared/px68k/fmgen/readme.txt)と[改変内容](X68000%20Shared/px68k/fmgen/CHANGES.md)を参照してください。
 - **FUK.java**（TNB製作所、XEiJ+t より）— ふろっぴU君への対応。作者の許可を得て C に移植しました（`X68000 Shared/px68k/x68k/fuk.c`）。
 
 SHARP の ROM は同梱していません。導入方法は「ROM ファイルの準備」を参照してください。

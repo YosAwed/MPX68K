@@ -598,7 +598,7 @@ See [LICENSE](LICENSE) for the license summary and [ATTRIBUTION.md](ATTRIBUTION.
 - **px68k** (hissorii/px68k) — upstream emulator core, derived from WinX68k by Kenjo (けろぴー).
 - **[Musashi](https://github.com/kstenerud/Musashi)** — Karl Stenerud. See the notices in the bundled source files.
 - **C68K** by Stephane Dallongeville — MC68000 CPU emulator, GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`).
-- **fmgen** by cisc — FM/PSG sound implementation.
+- **fmgen** — FM/PSG sound implementation. Copyright (C) cisc 1998, 2003. Modified for px68k / MPX68K; see the [original terms (Japanese, EUC-JP)](X68000%20Shared/px68k/fmgen/readme.txt) and the [list of changes](X68000%20Shared/px68k/fmgen/CHANGES.md).
 - **FUK.java** from XEiJ+t by TNB製作所 — FLOPPY Ukun support, ported to C (`X68000 Shared/px68k/x68k/fuk.c`) with the author's permission.
 
 No SHARP ROMs are bundled. See [ROM Files Setup](#rom-files-setup) for download and import options.

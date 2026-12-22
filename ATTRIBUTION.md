@@ -37,8 +37,14 @@ provenance of the third-party code vendored in this repository.
 - **Author**: Copyright (C) cisc 1998, 2003
 - **Notes**: FM synthesis core used for OPM (YM2151) emulation. The source
   headers credit Tatsuyuki Satoh (fm.c for M.A.M.E.), Hiromitsu Shioya
-  (ADPCM-A), DMP-SOFT (OPNB), and KAJA (test program). fmgen is distributed
-  under cisc's terms as stated in the upstream distribution.
+  (ADPCM-A), DMP-SOFT (OPNB), and KAJA (test program).
+- **License**: cisc's own terms, in `X68000 Shared/px68k/fmgen/readme.txt`
+  (Japanese, EUC-JP; the original file, unmodified). In short: state the
+  origin (author and copyright), distribute only as free software, state any
+  changes to the source, and ship that readme unmodified with the source.
+  Building it into commercial software, shareware included, needs cisc's
+  prior consent.
+- **Modifications**: listed in `X68000 Shared/px68k/fmgen/CHANGES.md`.
 
 ## win32api compatibility layer / dosio
 

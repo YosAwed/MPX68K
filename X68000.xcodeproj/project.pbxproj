@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F3C1DA7A2ED9000000000002 /* Credits.rtf in Resources */ = {isa = PBXBuildFile; fileRef = F3C1DA7A2ED9000000000001 /* Credits.rtf */; };
 		073F76E62431F438005B1F18 /* GameScene.sks in Resources */ = {isa = PBXBuildFile; fileRef = 073F76E42431F438005B1F18 /* GameScene.sks */; };
 		0758DC59243EFCE60097E86C /* ConfigScene.sks in Resources */ = {isa = PBXBuildFile; fileRef = 0758DC57243EFCE60097E86C /* ConfigScene.sks */; };
 		0758DC5F243EFD830097E86C /* ConfigScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0758DC5D243EFD830097E86C /* ConfigScene.swift */; };
@@ -135,6 +136,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		F3C1DA7A2ED9000000000001 /* Credits.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = Credits.rtf; sourceTree = "<group>"; };
 		073F76E42431F438005B1F18 /* GameScene.sks */ = {isa = PBXFileReference; lastKnownFileType = file.sks; path = GameScene.sks; sourceTree = "<group>"; };
 		073F76FB24323762005B1F18 /* c68k.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = c68k.xcodeproj; path = c68k/c68k.xcodeproj; sourceTree = "<group>"; };
 		0758DC57243EFCE60097E86C /* ConfigScene.sks */ = {isa = PBXFileReference; lastKnownFileType = file.sks; path = ConfigScene.sks; sourceTree = "<group>"; };
@@ -417,6 +419,7 @@
 				AA000004400000000000AA01 /* SoftwareKeyboard.swift */,
 				07F863C2242F93EA00CBB224 /* Main.storyboard */,
 				07F863C5242F93EA00CBB224 /* Info.plist */,
+				F3C1DA7A2ED9000000000001 /* Credits.rtf */,
 			);
 			path = "X68000 macOS";
 			sourceTree = "<group>";
@@ -687,6 +690,7 @@
 		07F863BA242F93EA00CBB224 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
+				F3C1DA7A2ED9000000000002 /* Credits.rtf in Resources */,
 				0760DC282434F493004CA0CF /* FDD.png in Resources */,
 				07F864D5242F97BE00CBB224 /* menu_str_sjis.txt in Resources */,
 				0786964C243DBDF7007FCCEA /* jSubstrate.png in Resources */,
