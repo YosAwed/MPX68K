@@ -539,7 +539,7 @@ MPX68K/
 ├── ARCHITECTURE.md         # Detailed architecture docs
 ├── LICENSE                 # License summary for all components
 ├── ATTRIBUTION.md          # Upstream project attribution
-└── LICENSES/               # Full license texts (GPL-2.0, kero_src.txt)
+└── LICENSES/               # Full license texts (GPL-2.0, kero_src.txt, third-party notices)
 ```
 
 ### Building
@@ -603,6 +603,10 @@ See [LICENSE](LICENSE) for the license summary and [ATTRIBUTION.md](ATTRIBUTION.
 - **C68K** by Stephane Dallongeville — MC68000 CPU emulator, GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`).
 - **fmgen** by cisc — FM/PSG sound implementation. Unmodified terms: `X68000 Shared/px68k/fmgen/readme.txt`. Local changes: `X68000 Shared/px68k/fmgen/MODIFICATIONS.md`.
 - **FUK.java** from XEiJ+t by TNB製作所 — FLOPPY Ukun support, ported to C (`X68000 Shared/px68k/x68k/fuk.c`) with the author's permission.
+- **d68k**, **BSD host and file I/O code**, and **AnalogJoystick** — notices and license texts are in `LICENSES/THIRD_PARTY_NOTICES.txt`.
+
+This product includes software developed by NONAKA Kimihiro.
+This product includes software developed by TooLs GmbH.
 
 No SHARP ROMs are bundled. See [ROM Files Setup](#rom-files-setup) for download and import options.
 
@@ -613,6 +617,8 @@ No SHARP ROMs are bundled. See [ROM Files Setup](#rom-files-setup) for download 
 - **fmgen**: FM sound synthesis library
 - **TNB製作所 (たんぼ)**: For FLOPPY Ukun, for permission to port FUK.java from XEiJ+t, and for explaining how the unit is meant to be driven
 - **Sharp**: Original X68000 computer system
+- This product includes software developed by NONAKA Kimihiro.
+- This product includes software developed by TooLs GmbH.
 
 ## Links
 
