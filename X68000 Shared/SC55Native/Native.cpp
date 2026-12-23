@@ -14,9 +14,10 @@ using namespace x68sc;
 // durations are averages, in samples at 32 kHz.
 struct Timing {
     float tick = 256.4f;               // 8 ms
-    float byte = 8;                    // Receiving one byte
-    float note = 7, partial = 30, filter = 12; // Preparing a note
-    float keyOn = 16.5f, keyOnPartial = 7;      // From there to the key-on
+    float byte = 5.1f;                 // Receiving one byte
+    float noteOn = 9.3f, noteOff = 1.5f; // Taking up a note message
+    float note = 8.2f, partial = 30, filter = 12; // Preparing a note
+    float keyOn = 14.2f, keyOnPartial = 7;      // From there to the key-on
     float mute = 3;                    // From a decision to a cut-off
     float mono = 113, legato = 497;    // Extra delay of a note that replaces a key of a mono part
     float reset = 1548;                // Setting up all parts
@@ -27,7 +28,7 @@ struct Timing {
     Timing() = default;
     Timing(double rate, double processor) {
         tick *= float(rate / 32000);
-        for (float *x : {&byte, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &mono, &legato, &reset, &voice, &round,
+        for (float *x : {&byte, &noteOn, &noteOff, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &mono, &legato, &reset, &voice, &round,
                          &latency, &command, &pair})
             *x *= float(rate * processor / 32000);
     }
@@ -138,6 +139,8 @@ struct Synth {
     bool pending = false;
     unsigned clock = 0, frame = 0;
     float busy = 0;            // Until the processor takes up its next task
+    float interrupted = 0;     // Rest of a voice update that made way for MIDI
+    bool updating = false;
     size_t turn = 0;           // Next voice to update
     std::array<uint8_t, 8192> queue{};
     size_t queueRead = 0, queueReceived = 0, queueWrite = 0;
@@ -159,7 +162,8 @@ struct Synth {
         effects.reset(control);
         output = {};
         clock = frame = 0;
-        busy = 0;
+        busy = interrupted = 0;
+        updating = false;
         turn = 0;
         tickIn = timing.tick;
         resampler.reset();
@@ -809,8 +813,13 @@ struct Synth {
             if (op == 12 && part.edit.programs) programChange(ch, part.bankSelect, byte);
             if (op == 11 && part.edit.controllers) controlChange(ch, first, byte);
             if (!part.edit.notes) continue;
-            if (op == 9 && byte) noteOn(ch, first, byte);
-            else if (op == 8 || op == 9) noteOff(ch, first);
+            if (op == 9 && byte) {
+                noteOn(ch, first, byte);
+                busy += timing.noteOn;
+            } else if (op == 8 || op == 9) {
+                noteOff(ch, first);
+                busy += timing.noteOff;
+            }
         }
     }
 
@@ -824,8 +833,10 @@ struct Synth {
         return true;
     }
 
-    // Find work for the processor: first MIDI, then one voice or pair.
+    // Find work for the processor: first MIDI, then one voice or pair. Updating
+    // the voices makes way for MIDI and the notes that it starts.
     void work() {
+        updating = false;
         const size_t mask = queue.size() - 1;
         while (busy <= 0) {
             if (queueReceived != queueWrite) {
@@ -834,28 +845,37 @@ struct Synth {
             } else if (queueRead != queueReceived) {
                 receive(queue[queueRead]);
                 queueRead = (queueRead + 1) & mask;
-            } else if (!prepareNote() && !updateVoice()) {
-                busy = 0;
-                return;
+            } else if (!prepareNote()) {
+                updating = true;
+                if (interrupted > 0) {
+                    busy += interrupted;
+                    interrupted = 0;
+                } else if (!updateVoice()) {
+                    busy = 0;
+                    return;
+                }
             }
         }
     }
 
-    // Prepare the note that has waited longest. All pending notes have been
-    // allocated by now, so some may have lost their voices to later ones.
+    // Prepare the waiting note that has the first voice. All pending notes have
+    // been allocated by now, so some may have lost their voices to later ones.
+    // Notes of a chord thus start in the order of their voices, not of their
+    // messages. That order varies with what was played before, and decides which
+    // side leads when two parts play together.
     bool prepareNote() {
-        uint64_t oldest = UINT64_MAX;
-        for (const auto &v : voices) if (v.used && v.waiting) oldest = std::min(oldest, v.age);
-        if (oldest == UINT64_MAX) return false;
+        const auto first = std::find_if(voices.begin(), voices.end(), [](const Voice &v) { return v.used && v.waiting; });
+        if (first == voices.end()) return false;
+        const uint64_t age = first->age;
         float work = timing.note, delay = timing.keyOn;
         for (const auto &v : voices) {
-            if (!v.used || v.age != oldest) continue;
+            if (!v.used || v.age != age) continue;
             const float partial = timing.partial + (v.control.bypass ? 0 : timing.filter);
             work += partial;
             delay += partial + timing.keyOnPartial;
         }
         for (auto &v : voices) {
-            if (!v.used || v.age != oldest) continue;
+            if (!v.used || v.age != age) continue;
             v.waiting = false;
             v.startIn = unsigned(delay - timing.keyOnPartial + v.wait);
         }
@@ -900,6 +920,10 @@ struct Synth {
             for (auto &v : voices) if (v.sounding()) ++v.ticks;
             effects.tick(control);
             if (busy <= 0) busy += timing.latency;
+        }
+        if (updating && busy > 0 && queueReceived != queueWrite) {
+            interrupted = busy;
+            busy = 0;
         }
         if (busy > 0) busy -= 1;
         if (busy <= 0) work();

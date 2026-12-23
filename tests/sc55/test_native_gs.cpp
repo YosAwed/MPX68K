@@ -8,6 +8,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 using Bytes = std::vector<uint8_t>;
@@ -245,6 +246,60 @@ static void resetTailTest() {
     }
 }
 
+// The frame at which each side starts to sound.
+static std::pair<int, int> onsets() {
+    std::vector<float> left(4000), right(left.size());
+    assert(X68Native_Render(left.data(), right.data(), left.size()));
+    const auto first = [](const std::vector<float> &x) {
+        float peak = 0; // The other side leaks a little.
+        for (float v : x) peak = std::max(peak, std::fabs(v));
+        return int(std::find_if(x.begin(), x.end(), [&](float v) { return std::fabs(v) > peak / 4; }) - x.begin());
+    };
+    return {first(left), first(right)};
+}
+
+// Notes of a chord start in the order of their voices, and small differences
+// in time move the image of two parts that play together.
+static void startOrderTest(unsigned polyphony) {
+    const auto lead = [&](bool reversed) {
+        reset();
+        for (uint8_t part : {0, 1, 2}) send({uint8_t(0xc0 + part), 80, uint8_t(0xb0 + part), 91, 0, 93, 0});
+        send({0xb1, 10, 1, 0xb2, 10, 127});
+        // Free the voices one by one, which decides who gets them next.
+        for (unsigned i = 0; i < polyphony; ++i) send({0x90, uint8_t(40 + i), 1});
+        settle();
+        for (unsigned i = 0; i < polyphony; ++i) {
+            send({0x80, uint8_t(40 + (reversed ? polyphony - 1 - i : i)), 0});
+            for (int n = 0; n < 4; ++n) settle();
+        }
+        for (int n = 0; n < 16; ++n) settle();
+        send({0x91, 60, 127, 0x92, 60, 127});
+        const auto t = onsets();
+        return t.second - t.first;
+    };
+    const int forward = lead(false), backward = lead(true);
+    std::printf("Second part starts %d and %d frames after the first\n", forward, backward);
+    // Each note has two partials, which take about 3 ms to prepare.
+    assert(forward > 120 && forward < 240 && backward < -120 && backward > -240);
+}
+
+// The v1.21 reference takes about 245 frames for eight controller messages.
+static void messageTimeTest() {
+    const auto start = [](bool busy) {
+        reset();
+        send({0xc0, 80, 0xb0, 91, 0, 93, 0});
+        settle();
+        Bytes data;
+        if (busy) for (int i = 0; i < 8; ++i) data.insert(data.end(), {0xb0, 1, 0});
+        data.insert(data.end(), {0x90, 60, 127});
+        send(data);
+        return onsets().first;
+    };
+    const int time = start(true) - start(false);
+    std::printf("Eight controller messages delay a note by %d frames\n", time);
+    assert(time > 170 && time < 280);
+}
+
 static void allocationTest(unsigned polyphony) {
     // Isolate the first part following overload. Different keys of about the
     // same level add up in power, which counts the remaining notes.
@@ -415,6 +470,8 @@ int main(int argc, char **argv) {
     selectionTest(mk2);
     monoTest();
     resetTailTest();
+    messageTimeTest();
+    startOrderTest(mk2 ? 28 : 24);
     allocationTest(mk2 ? 28 : 24);
     X68Native_Unload();
 }
