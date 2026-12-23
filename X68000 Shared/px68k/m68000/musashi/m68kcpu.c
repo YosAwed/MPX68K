@@ -1024,17 +1024,20 @@ int m68k_execute(int num_cycles)
 	SET_CYCLES(num_cycles);
 	m68ki_initial_cycles = num_cycles + reset_cost;
 
+	/* MPX68K: arm the address error trap before taking interrupts. Their
+	 * stack frame faults on an odd SSP, and the trap left by the previous
+	 * call points into a stack frame that has already returned. */
+	executing_instruction = 0;
+	fault_status = 0;
+	/* Return point if we had an address error */
+	m68ki_set_address_error_trap(); /* auto-disable (see m68kcpu.h) */
+
 	/* See if interrupts came in */
 	m68ki_check_interrupts();
 
 	/* Make sure we're not stopped */
 	if(!CPU_STOPPED)
 	{
-		executing_instruction = 0;
-		fault_status = 0;
-		/* Return point if we had an address error */
-		m68ki_set_address_error_trap(); /* auto-disable (see m68kcpu.h) */
-
 		m68ki_check_bus_error_trap();
 
 		/* Main loop.  Keep going until we run out of clock cycles */
@@ -1202,6 +1205,8 @@ void m68k_pulse_reset(void)
 	FLAG_INT_MASK = 0x0700;
 	CPU_INT_LEVEL = 0;
 	m68ki_cpu.virq_state = 0;
+	/* MPX68K: an NMI from before the reset must not be taken after it */
+	m68ki_cpu.nmi_pending = FALSE;
 	/* Reset VBR */
 	REG_VBR = 0;
 	/* Go to supervisor mode */

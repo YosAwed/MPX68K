@@ -3,6 +3,7 @@
  * Expected values follow those vectors. */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_mpu.h"
 
@@ -57,6 +58,23 @@ static u32 ccr(void) { return C68k_Get_SR(&C68K) & 0x1f; }
 enum { C = 1, V = 2, Z = 4, N = 8, X = 0x10 };
 
 #ifdef HAVE_MUSASHI
+/* Run a slice from deeper in the stack than main does. Whatever it leaves
+ * pointing into its own frames is stale once this returns. */
+static int __attribute__((noinline)) execute_deeper(int cycles)
+{
+    volatile char pad[8192];
+    pad[0] = pad[sizeof(pad) - 1] = 0;
+    return m68000_execute(cycles) + pad[0];
+}
+
+/* Overwrite the frames execute_deeper used. */
+static int __attribute__((noinline)) scrub_stack(int depth)
+{
+    volatile char page[4096];
+    for (unsigned i = 0; i < sizeof(page); i++) page[i] = 0x55;
+    return depth ? scrub_stack(depth - 1) + page[7] : 0;
+}
+
 /* Use one-bit operations as an independent oracle for ASR D1,D0.
  * Negative operands keep shifting out ones even beyond the operand width. */
 static int check_asr(unsigned size)
@@ -336,6 +354,34 @@ int main(void)
           "trace: take vector 9 and clear T");
     CHECK(m68000_get_reg(M68K_A7) == 0x7ffa && peek16(0x7ffa) == 0xa700 &&
           peek16(0x7ffe) == CODE + 2, "trace: save T and next PC");
+
+    /* Pushing the interrupt frame on an odd SSP is a double fault: the CPU
+     * halts. The fault must be caught by the running slice, not by the jump
+     * buffer an earlier m68k_execute left behind (this used to crash or hang). */
+    setup(0x60fe, 0);                 /* BRA.S * */
+    execute_deeper(200);
+    m68000_set_reg(M68K_SR, 0x2000);
+    m68000_set_reg(M68K_A7, 0x7001);
+    m68000_set_irq_line(6, 0);
+    scrub_stack(8);
+    alarm(10);                        /* a hang fails the test */
+    CHECK(m68000_execute(200) == 200, "interrupt on an odd SSP: the slice ends normally");
+    m68000_set_irq_line(0, 0);
+    poke16(CODE, 0x7001);             /* MOVEQ #1,D0 */
+    m68000_execute(200);
+    alarm(0);
+    CHECK(m68000_get_reg(M68K_D0) == 0, "interrupt on an odd SSP: the CPU stays halted");
+
+    setup(0x60fe, 0);                 /* BRA.S * */
+    poke32(0, 0x8000);
+    poke32(4, CODE);
+    poke32(31 * 4, 0x700);
+    poke16(0x700, 0x60fe);
+    m68000_set_irq_line(7, 0);
+    m68000_set_irq_line(0, 0);
+    m68000_reset();
+    m68000_execute(200);
+    CHECK(m68000_get_reg(M68K_PC) == CODE, "reset drops an NMI that was not taken yet");
 #endif
 
     if (failures) {
