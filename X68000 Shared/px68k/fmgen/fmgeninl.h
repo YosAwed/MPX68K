@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 //	FM Sound Generator
 //	Copyright (C) cisc 1998, 2003.
-//	Modified for px68k / MPX68K. See CHANGES.md in this directory for what was
+//	Modified for px68k / MPX68K. See MODIFICATIONS.md in this directory for what was
 //	changed, and readme.txt for the original terms by cisc.
 // ---------------------------------------------------------------------------
 //	$fmgen-Id: fmgeninl.h,v 1.26 2003/06/12 13:14:36 cisc Exp $

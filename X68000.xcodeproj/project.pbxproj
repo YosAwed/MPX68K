@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		F3C1DA7A2ED9000000000002 /* Credits.rtf in Resources */ = {isa = PBXBuildFile; fileRef = F3C1DA7A2ED9000000000001 /* Credits.rtf */; };
 		073F76E62431F438005B1F18 /* GameScene.sks in Resources */ = {isa = PBXBuildFile; fileRef = 073F76E42431F438005B1F18 /* GameScene.sks */; };
 		0758DC59243EFCE60097E86C /* ConfigScene.sks in Resources */ = {isa = PBXBuildFile; fileRef = 0758DC57243EFCE60097E86C /* ConfigScene.sks */; };
 		0758DC5F243EFD830097E86C /* ConfigScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0758DC5D243EFD830097E86C /* ConfigScene.swift */; };
@@ -105,6 +104,14 @@
 		B3CFCB3297CDB60B3CF637D2 /* SC55Synthesizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE8CD27A179700D7990E7DD5 /* SC55Synthesizer.swift */; };
 		A6C2954BF421849E30ACD100 /* ControlROM.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A6C2954BF421849E30ACD200 /* ControlROM.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
 		A6C2954BF421849E30ACD101 /* Native.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A6C2954BF421849E30ACD201 /* Native.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
+		B11CE0010000000000000002 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000001 /* LICENSE */; };
+		B11CE0010000000000000004 /* ATTRIBUTION.md in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000003 /* ATTRIBUTION.md */; };
+		B11CE0010000000000000006 /* kero_src.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000005 /* kero_src.txt */; };
+		B11CE0010000000000000008 /* Credits.rtf in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000007 /* Credits.rtf */; };
+		B11CE001000000000000000A /* readme.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000009 /* readme.txt */; };
+		B11CE001000000000000000C /* MODIFICATIONS.md in Resources */ = {isa = PBXBuildFile; fileRef = B11CE001000000000000000B /* MODIFICATIONS.md */; };
+		B11CE0010000000000000010 /* GPL-2.0.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE001000000000000000F /* GPL-2.0.txt */; };
+		B11CE0010000000000000014 /* THIRD_PARTY_NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -132,8 +139,16 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		F3C1DA7A2ED9000000000001 /* Credits.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = Credits.rtf; sourceTree = "<group>"; };
 		073F76E42431F438005B1F18 /* GameScene.sks */ = {isa = PBXFileReference; lastKnownFileType = file.sks; path = GameScene.sks; sourceTree = "<group>"; };
+		B11CE0010000000000000001 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; name = LICENSE; path = LICENSE; sourceTree = SOURCE_ROOT; };
+		B11CE0010000000000000003 /* ATTRIBUTION.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = ATTRIBUTION.md; path = ATTRIBUTION.md; sourceTree = SOURCE_ROOT; };
+		B11CE0010000000000000005 /* kero_src.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = kero_src.txt; sourceTree = "<group>"; };
+		B11CE0010000000000000007 /* Credits.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = Credits.rtf; sourceTree = "<group>"; };
+		B11CE0010000000000000009 /* readme.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = readme.txt; sourceTree = "<group>"; };
+		B11CE001000000000000000B /* MODIFICATIONS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = MODIFICATIONS.md; sourceTree = "<group>"; };
+		B11CE001000000000000000F /* GPL-2.0.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "GPL-2.0.txt"; sourceTree = "<group>"; };
+		B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "THIRD_PARTY_NOTICES.txt"; sourceTree = "<group>"; };
+		B11CE0010000000000000011 /* kero_src.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = kero_src.txt; sourceTree = "<group>"; };
 		073F76FB24323762005B1F18 /* c68k.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = c68k.xcodeproj; path = c68k/c68k.xcodeproj; sourceTree = "<group>"; };
 		0758DC57243EFCE60097E86C /* ConfigScene.sks */ = {isa = PBXFileReference; lastKnownFileType = file.sks; path = ConfigScene.sks; sourceTree = "<group>"; };
 		0758DC5D243EFD830097E86C /* ConfigScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigScene.swift; sourceTree = "<group>"; };
@@ -343,6 +358,9 @@
 				073F76FB24323762005B1F18 /* c68k.xcodeproj */,
 				07F863A1242F93E800CBB224 /* X68000 Shared */,
 				07F863BD242F93EA00CBB224 /* X68000 macOS */,
+				B11CE0010000000000000001 /* LICENSE */,
+				B11CE0010000000000000003 /* ATTRIBUTION.md */,
+				B11CE001000000000000000E /* LICENSES */,
 				07F863AB242F93EA00CBB224 /* Products */,
 				0764421C24333257006E5208 /* Frameworks */,
 			);
@@ -407,9 +425,27 @@
 				AA000004400000000000AA01 /* SoftwareKeyboard.swift */,
 				07F863C2242F93EA00CBB224 /* Main.storyboard */,
 				07F863C5242F93EA00CBB224 /* Info.plist */,
-				F3C1DA7A2ED9000000000001 /* Credits.rtf */,
+				B11CE0010000000000000007 /* Credits.rtf */,
 			);
 			path = "X68000 macOS";
+			sourceTree = "<group>";
+		};
+		B11CE001000000000000000E /* LICENSES */ = {
+			isa = PBXGroup;
+			children = (
+				B11CE001000000000000000F /* GPL-2.0.txt */,
+				B11CE0010000000000000005 /* kero_src.txt */,
+				B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */,
+			);
+			path = LICENSES;
+			sourceTree = SOURCE_ROOT;
+		};
+		B11CE0010000000000000012 /* doc */ = {
+			isa = PBXGroup;
+			children = (
+				B11CE0010000000000000011 /* kero_src.txt */,
+			);
+			path = doc;
 			sourceTree = "<group>";
 		};
 		07F863D6242F940200CBB224 /* px68k */ = {
@@ -426,6 +462,7 @@
 				07F86411242F967D00CBB224 /* m68000 */,
 				07F86402242F94AA00CBB224 /* win32api */,
 				07F863D7242F941700CBB224 /* fmgen */,
+				B11CE0010000000000000012 /* doc */,
 			);
 			path = px68k;
 			sourceTree = "<group>";
@@ -447,6 +484,8 @@
 				07F4C6CB2430664A002CF5CA /* opm.cpp */,
 				07F4C6D52430664B002CF5CA /* opm.h */,
 				535D07B52E685E4600CF5265 /* X68000 macOS-Bridging-Header.h */,
+				B11CE0010000000000000009 /* readme.txt */,
+				B11CE001000000000000000B /* MODIFICATIONS.md */,
 			);
 			path = fmgen;
 			sourceTree = "<group>";
@@ -678,7 +717,6 @@
 		07F863BA242F93EA00CBB224 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
-				F3C1DA7A2ED9000000000002 /* Credits.rtf in Resources */,
 				0760DC282434F493004CA0CF /* FDD.png in Resources */,
 				07F864D5242F97BE00CBB224 /* menu_str_sjis.txt in Resources */,
 				0786964C243DBDF7007FCCEA /* jSubstrate.png in Resources */,
@@ -691,6 +729,14 @@
 				073F76E62431F438005B1F18 /* GameScene.sks in Resources */,
 				0786964A243DBDF7007FCCEA /* jSubstrate@2x.png in Resources */,
 				07F863C7242F93EA00CBB224 /* Actions.sks in Resources */,
+				B11CE0010000000000000002 /* LICENSE in Resources */,
+				B11CE0010000000000000004 /* ATTRIBUTION.md in Resources */,
+				B11CE0010000000000000006 /* kero_src.txt in Resources */,
+				B11CE0010000000000000008 /* Credits.rtf in Resources */,
+				B11CE001000000000000000A /* readme.txt in Resources */,
+				B11CE001000000000000000C /* MODIFICATIONS.md in Resources */,
+				B11CE0010000000000000010 /* GPL-2.0.txt in Resources */,
+				B11CE0010000000000000014 /* THIRD_PARTY_NOTICES.txt in Resources */,
 			);
 		};
 /* End PBXResourcesBuildPhase section */

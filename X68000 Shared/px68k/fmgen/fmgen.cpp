@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 //	FM Sound Generator - Core Unit
 //	Copyright (C) cisc 1998, 2003.
-//	Modified for px68k / MPX68K. See CHANGES.md in this directory for what was
+//	Modified for px68k / MPX68K. See MODIFICATIONS.md in this directory for what was
 //	changed, and readme.txt for the original terms by cisc.
 // ---------------------------------------------------------------------------
 //	$fmgen-Id: fmgen.cpp,v 1.49 2003/09/02 14:51:04 cisc Exp $

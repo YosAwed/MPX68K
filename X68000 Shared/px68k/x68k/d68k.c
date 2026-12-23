@@ -2,7 +2,7 @@
 /* ========================= LICENSING & COPYRIGHT ======================== */
 /* ======================================================================== */
 
-static const char* copyright_notice =
+static const char* copyright_notice __attribute__((used)) =
 "DEBABELIZER\n"
 "Version 2.3 internal alpha 1\n"
 "A portable Motorola M680x0 disassembler.\n"

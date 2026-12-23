@@ -518,7 +518,8 @@ MPX68K/
 ├── CLAUDE.md               # 開発ガイドライン
 ├── ARCHITECTURE.md         # 詳しいアーキテクチャ資料
 ├── LICENSE                 # 全コンポーネントのライセンス概要
-└── ATTRIBUTION.md          # 上流プロジェクトのクレジット
+├── ATTRIBUTION.md          # 上流プロジェクトのクレジット
+└── LICENSES/               # ライセンス全文（GPL-2.0、kero_src.txt、第三者告知）
 ```
 
 ### ビルド
@@ -547,6 +548,7 @@ tools/release/make-dmg.sh
 ```bash
 # エミュレーションコアのユニットテスト（C コンパイラがあればどの環境でも可。CI は Linux で実行）
 make -C tests/core
+make -C tests/core musashi
 ```
 CI（GitHub Actions）は、push とプルリクエストのたびに Linux でコアのテストを実行し、macOS アプリをビルドします。
 
@@ -575,11 +577,15 @@ CI（GitHub Actions）は、push とプルリクエストのたびに Linux で�
 
 # サードパーティについて
 
-- **px68k**（hissorii/px68k）— 上流のエミュレータコア。Kenjo 氏の WinX68k（けろぴー）から派生しています。
-- **[Musashi](https://github.com/kstenerud/Musashi)** — Karl Stenerud. 同梱のソースにライセンス表記があります。
+- **px68k**（hissorii/px68k）— 上流のエミュレータコア。Kenjo 氏の WinX68k（けろぴー）から派生しています。WinX68k の条件は `LICENSES/kero_src.txt` です。
+- **[Musashi](https://github.com/kstenerud/Musashi)** — Karl Stenerud 氏の MC68000 CPU コア。MIT ライセンス。MPX68K 用に改変しています。John R. Hauser 氏の **SoftFloat** 2b を含みます。告知とライセンス本文は `LICENSES/THIRD_PARTY_NOTICES.txt` です。
 - **C68K**（Stephane Dallongeville 氏）— MC68000 CPU エミュレータ。GPL-2.0-or-later（`LICENSES/GPL-2.0.txt` を参照）。
-- **fmgen** — FM/PSG 音源の実装。Copyright (C) cisc 1998, 2003. px68k / MPX68K 用に改変しています。[原文の利用条件（EUC-JP）](X68000%20Shared/px68k/fmgen/readme.txt)と[改変内容](X68000%20Shared/px68k/fmgen/CHANGES.md)を参照してください。
+- **fmgen** — FM/PSG 音源の実装。Copyright (C) cisc 1998, 2003. px68k / MPX68K 用に改変しています。[原文の利用条件（EUC-JP）](X68000%20Shared/px68k/fmgen/readme.txt)と[改変内容](X68000%20Shared/px68k/fmgen/MODIFICATIONS.md)を参照してください。
 - **FUK.java**（TNB製作所、XEiJ+t より）— ふろっぴU君への対応。作者の許可を得て C に移植しました（`X68000 Shared/px68k/x68k/fuk.c`）。
+- **d68k**、**BSD のホスト／ファイル入出力コード**、**AnalogJoystick** — 告知とライセンス本文は `LICENSES/THIRD_PARTY_NOTICES.txt` です。
+
+This product includes software developed by NONAKA Kimihiro.
+This product includes software developed by TooLs GmbH.
 
 SHARP の ROM は同梱していません。導入方法は「ROM ファイルの準備」を参照してください。
 
@@ -590,6 +596,8 @@ SHARP の ROM は同梱していません。導入方法は「ROM ファイル�
 - **fmgen**: FM 音源ライブラリ
 - **TNB製作所（たんぼ氏）**: ふろっぴU君、XEiJ+t の FUK.java の移植の許可、そしてユニットの正しい動かし方を教えていただいたことに
 - **SHARP**: オリジナルの X68000
+- This product includes software developed by NONAKA Kimihiro.
+- This product includes software developed by TooLs GmbH.
 
 ## リンク
 
