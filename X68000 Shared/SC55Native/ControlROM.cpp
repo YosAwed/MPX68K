@@ -1,0 +1,98 @@
+#include "ControlROM.hpp"
+#include <algorithm>
+
+namespace x68sc {
+namespace {
+constexpr size_t romSize = 0x40000;
+
+uint16_t word(const uint8_t *p) {
+    return static_cast<uint16_t>((p[0] << 8) | p[1]);
+}
+
+// Each of two 64 KiB pages has its own instrument, tone and sample tables.
+template<size_t Start, size_t End, size_t Stride>
+const uint8_t *record(const uint8_t *rom, unsigned index) {
+    static_assert(End <= 0x10000 && Start < End && (End - Start) % Stride == 0,
+                  "Invalid control ROM table");
+    constexpr size_t perPage = (End - Start) / Stride;
+    if (index >= 2 * perPage) return nullptr;
+    return rom + (1 + index / perPage) * 0x10000 + Start + (index % perPage) * Stride;
+}
+
+bool readLayer(const uint8_t *rom, const uint8_t *params, unsigned key, Layer &out) {
+    const auto toneIndex = word(params + 2);
+    const auto tone = record<0xbd00, 0xdec0, 60>(rom, toneIndex);
+    if (!tone) return false;
+
+    // Layout assumption: 12-byte name, 16 inclusive upper keys, 16 BE references.
+    // Coarse tuning shifts the split selection as well as playback pitch.
+    key = std::max(0, std::min(127, int(key) + params[10] - 64));
+    unsigned split = 0;
+    while (split < 16 && key > tone[12 + split]) ++split;
+    if (split == 16) return false;
+    const auto index = word(tone + 28 + 2 * split);
+    const auto s = record<0xdec0, 0x10000, 16>(rom, index);
+    if (!s || s[10] > 2 || s[11] > 127 || s[0] > 127) return false;
+
+    out.tone = toneIndex;
+    out.sampleIndex = index;
+    out.sample = {
+        (uint32_t(s[1]) << 16) | word(s + 2), word(s + 4), word(s + 6),
+        word(s + 8), static_cast<Loop>(s[10]), s[11], s[0], word(s + 12), word(s + 14)
+    };
+    std::copy_n(params, out.parameters.size(), out.parameters.begin());
+    return true;
+}
+} // namespace
+
+bool ControlROM::loadMk1V120(const uint8_t *bytes, size_t size) {
+    if (!bytes || (size != romSize && size != 2 * romSize)) return false;
+    if (size == 2 * romSize && !std::equal(bytes, bytes + romSize, bytes + romSize))
+        return false;
+
+    ControlROM candidate;
+    candidate.data.assign(bytes, bytes + romSize);
+    VoicePlan plan;
+    // Structural sanity check, not firmware identification.
+    if (!candidate.melodic(0, 0, 60, plan)) return false;
+    data.swap(candidate.data);
+    return true;
+}
+
+bool ControlROM::resolve(unsigned instrument, unsigned key, VoicePlan &out) const {
+    if (key > 127) return false;
+    const auto p = record<0, 0xbd00, 216>(data.data(), instrument);
+    if (!p || !p[18] || p[18] > 3) return false;
+    VoicePlan plan{};
+    plan.instrument = static_cast<uint16_t>(instrument);
+    plan.key = static_cast<uint8_t>(key);
+    plan.mask = p[18];
+    std::copy_n(p, plan.common.size(), plan.common.begin());
+    for (unsigned i = 0; i < 2; ++i) {
+        if ((plan.mask & (1u << i)) &&
+            !readLayer(data.data(), p + 32 + 92 * i, key, plan.layers[i]))
+            return false;
+    }
+    out = plan;
+    return true;
+}
+
+bool ControlROM::melodic(unsigned bank, unsigned program, unsigned key, VoicePlan &out) const {
+    if (data.empty() || bank > 127 || program > 127) return false;
+    // Direct GS lookup. Do not substitute a capital tone for a missing variation.
+    const size_t offset = 0x30000 + bank * 256 + program * 2;
+    return resolve(word(data.data() + offset), key, out);
+}
+
+bool ControlROM::percussion(unsigned kit, unsigned note, VoicePlan &out, Drum &drum) const {
+    if (data.empty() || kit > 127 || note > 127) return false;
+    const unsigned index = data[0x38000 + kit];
+    constexpr unsigned kitSize = 1164;
+    if (index >= (0x3c028 - 0x38080) / kitSize) return false;
+    const auto p = data.data() + 0x38080 + index * kitSize;
+    if (!resolve(word(p + note * 2), p[384 + note], out)) return false;
+    drum = {p[256 + note], p[512 + note], p[640 + note], p[768 + note],
+            p[896 + note], p[1024 + note]};
+    return true;
+}
+} // namespace x68sc

@@ -42,9 +42,10 @@ struct SC55MIDIEventQueue {
     }
 }
 
-/// One Nuked SC-55 instance; all core and audio scheduling work is serialized.
+/// One selected SC-55 engine; all core and audio scheduling work is serialized.
 final class SC55Synthesizer {
     static let shared = SC55Synthesizer()
+    private let native = ProcessInfo.processInfo.environment["MPX68K_SC55_NATIVE"] == "1"
     private let worker = DispatchQueue(label: "MPX68K.SC55", qos: .userInteractive)
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -113,12 +114,24 @@ final class SC55Synthesizer {
     func start(roms: [Data], completion: @escaping (Error?) -> Void) {
         worker.async {
             self.stopOnWorker()
-            let loaded = roms[0].withUnsafeBytes { p1 in
+            guard roms.count == 5 else {
+                DispatchQueue.main.async { completion(Self.failure("SC-55 ROMセットが不足しています。")) }
+                return
+            }
+            let loaded: Bool = roms[0].withUnsafeBytes { p1 in
                 roms[1].withUnsafeBytes { p2 in
                     roms[2].withUnsafeBytes { w1 in
                         roms[3].withUnsafeBytes { w2 in
                             roms[4].withUnsafeBytes { w3 in
-                                X68SC55_Load(p1.bindMemory(to: UInt8.self).baseAddress, p1.count,
+                                if self.native {
+                                    guard w1.count == w2.count, w2.count == w3.count else { return false }
+                                    return X68Native_Load(p1.bindMemory(to: UInt8.self).baseAddress, p1.count,
+                                                          p2.bindMemory(to: UInt8.self).baseAddress, p2.count,
+                                                          w1.bindMemory(to: UInt8.self).baseAddress,
+                                                          w2.bindMemory(to: UInt8.self).baseAddress,
+                                                          w3.bindMemory(to: UInt8.self).baseAddress, w1.count)
+                                }
+                                return X68SC55_Load(p1.bindMemory(to: UInt8.self).baseAddress, p1.count,
                                             p2.bindMemory(to: UInt8.self).baseAddress, p2.count,
                                             w1.bindMemory(to: UInt8.self).baseAddress,
                                             w2.bindMemory(to: UInt8.self).baseAddress,
@@ -130,7 +143,7 @@ final class SC55Synthesizer {
             }
             do {
                 guard loaded else { throw Self.failure("SC-55 ROMの読み込みに失敗しました。") }
-                try self.warmUpFirmware()
+                if !self.native { try self.warmUpFirmware() }
                 if self.audioBuffers.isEmpty {
                     var buffers: [AVAudioPCMBuffer] = []
                     for _ in 0..<3 {
@@ -161,6 +174,7 @@ final class SC55Synthesizer {
         running = false
         player.stop()
         engine.stop()
+        if native { X68Native_Unload() }
         pendingMIDI = SC55MIDIEventQueue()
     }
 
@@ -170,11 +184,15 @@ final class SC55Synthesizer {
             self.generation += 1
             self.player.stop()
             self.pendingMIDI = SC55MIDIEventQueue()
-            X68SC55_Reset()
-            do { try self.warmUpFirmware() }
-            catch {
-                self.fail(error.localizedDescription)
-                return
+            if self.native {
+                X68Native_Reset()
+            } else {
+                X68SC55_Reset()
+                do { try self.warmUpFirmware() }
+                catch {
+                    self.fail(error.localizedDescription)
+                    return
+                }
             }
             for buffer in self.audioBuffers { self.scheduleBuffer(buffer, generation: self.generation) }
             self.player.play()
@@ -223,9 +241,12 @@ final class SC55Synthesizer {
               let channels = buffer.floatChannelData else { return }
         // Check deadlines every 8 ms of audio, independently of SpriteKit frames.
         pendingMIDI.flush(dueBy: ProcessInfo.processInfo.systemUptime) { chunk in
-            X68SC55_Send(chunk, chunk.count)
+            native ? X68Native_Send(chunk, chunk.count) : X68SC55_Send(chunk, chunk.count)
         }
-        guard X68SC55_Render(channels[0], channels[1], Int(framesPerBuffer)) else {
+        let rendered = native
+            ? X68Native_Render(channels[0], channels[1], Int(framesPerBuffer))
+            : X68SC55_Render(channels[0], channels[1], Int(framesPerBuffer))
+        guard rendered else {
             fail("SC-55音源の処理が停止しました。ROMセットを確認してください。")
             return
         }

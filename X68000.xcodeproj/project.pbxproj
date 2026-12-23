@@ -103,6 +103,8 @@
 		AA000003300000000000AA01 /* MonitorWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000004300000000000AA01 /* MonitorWindowController.swift */; };
 		AA000003400000000000AA01 /* SoftwareKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000004400000000000AA01 /* SoftwareKeyboard.swift */; };
 		B3CFCB3297CDB60B3CF637D2 /* SC55Synthesizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE8CD27A179700D7990E7DD5 /* SC55Synthesizer.swift */; };
+		A6C2954BF421849E30ACD100 /* ControlROM.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A6C2954BF421849E30ACD200 /* ControlROM.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
+		A6C2954BF421849E30ACD101 /* Native.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A6C2954BF421849E30ACD201 /* Native.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
 		539045C9E96A0C04EF9B0815 /* mcu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 51F5475CE1B3A7C745247693 /* mcu.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
 		ED92843DEF8A287E5FD660E9 /* mcu_interrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 93E63580A029C28D0ECC6794 /* mcu_interrupt.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
 		1F94F3C9CD715F01BB8FAD86 /* mcu_opcodes.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4901D98E3659EB73C462A3DA /* mcu_opcodes.cpp */; settings = {COMPILER_FLAGS = "-O2"; }; };
@@ -305,6 +307,8 @@
 		AA000004300000000000AA01 /* MonitorWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorWindowController.swift; sourceTree = "<group>"; };
 		AA000004400000000000AA01 /* SoftwareKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoftwareKeyboard.swift; sourceTree = "<group>"; };
 		FE8CD27A179700D7990E7DD5 /* SC55Synthesizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SC55/SC55Synthesizer.swift"; sourceTree = "<group>"; };
+		A6C2954BF421849E30ACD200 /* ControlROM.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "SC55Native/ControlROM.cpp"; sourceTree = "<group>"; };
+		A6C2954BF421849E30ACD201 /* Native.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "SC55Native/Native.cpp"; sourceTree = "<group>"; };
 		51F5475CE1B3A7C745247693 /* mcu.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "SC55/core/mcu.cpp"; sourceTree = "<group>"; };
 		93E63580A029C28D0ECC6794 /* mcu_interrupt.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "SC55/core/mcu_interrupt.cpp"; sourceTree = "<group>"; };
 		4901D98E3659EB73C462A3DA /* mcu_opcodes.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "SC55/core/mcu_opcodes.cpp"; sourceTree = "<group>"; };
@@ -372,6 +376,8 @@
 				0758DC5D243EFD830097E86C /* ConfigScene.swift */,
 				07A528BB24389F5300AFD00D /* X68MouseController.swift */,
 				FE8CD27A179700D7990E7DD5 /* SC55Synthesizer.swift */,
+				A6C2954BF421849E30ACD200 /* ControlROM.cpp */,
+				A6C2954BF421849E30ACD201 /* Native.cpp */,
 				51F5475CE1B3A7C745247693 /* mcu.cpp */,
 				93E63580A029C28D0ECC6794 /* mcu_interrupt.cpp */,
 				4901D98E3659EB73C462A3DA /* mcu_opcodes.cpp */,
@@ -771,6 +777,8 @@
 				07F4C7402430667D002CF5CA /* fdd.c in Sources */,
 				535D07B02E685E0300CF5265 /* ppi.c in Sources */,
 				B3CFCB3297CDB60B3CF637D2 /* SC55Synthesizer.swift in Sources */,
+				A6C2954BF421849E30ACD100 /* ControlROM.cpp in Sources */,
+				A6C2954BF421849E30ACD101 /* Native.cpp in Sources */,
 				539045C9E96A0C04EF9B0815 /* mcu.cpp in Sources */,
 				ED92843DEF8A287E5FD660E9 /* mcu_interrupt.cpp in Sources */,
 				1F94F3C9CD715F01BB8FAD86 /* mcu_opcodes.cpp in Sources */,

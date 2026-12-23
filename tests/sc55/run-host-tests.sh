@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 sc55_test_dir=$(mktemp -d /tmp/mpx68k-sc55-host.XXXXXX)
 trap 'rm -rf "$sc55_test_dir"' EXIT
-for source in "X68000 Shared/SC55/core/"*.cpp; do
+for source in "X68000 Shared/SC55/core/"*.cpp "X68000 Shared/SC55Native/"*.cpp; do
     name=$(basename "$source" .cpp)
     xcrun clang++ -std=c++14 -O2 -c "$source" -o "$sc55_test_dir/$name.o"
 done

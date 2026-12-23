@@ -1,0 +1,280 @@
+// Optional mk1 integration test: pass the directory containing the five dumps.
+#include "../../X68000 Shared/SC55/SC55Bridge.h"
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using Bytes = std::vector<uint8_t>;
+
+static void send(const Bytes &bytes) {
+    assert(X68Native_Send(bytes.data(), bytes.size()));
+}
+
+static Bytes dt1(uint8_t page, uint8_t offset, Bytes data, uint8_t area = 0x40) {
+    Bytes packet{0xf0, 0x41, 0x10, 0x42, 0x12, area, page, offset};
+    packet.insert(packet.end(), data.begin(), data.end());
+    unsigned sum = 0;
+    for (size_t i = 5; i < packet.size(); ++i) sum += packet[i];
+    packet.push_back((128 - (sum & 127)) & 127);
+    packet.push_back(0xf7);
+    return packet;
+}
+
+static void reset() {
+    send({0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7});
+}
+
+struct Audio {
+    std::vector<float> left, right;
+    double l = 0, r = 0, high = 0;
+    explicit Audio(uint8_t channel = 0, uint8_t note = 60) : left(32000), right(32000) {
+        send({uint8_t(0x90 + channel), note, 100});
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        for (size_t i = 0; i < left.size(); ++i) {
+            assert(std::isfinite(left[i]) && std::isfinite(right[i]));
+            l += left[i] * left[i];
+            r += right[i] * right[i];
+            if (i) high += std::pow(left[i] - left[i-1], 2);
+        }
+    }
+    bool operator==(const Audio &other) const { return left == other.left && right == other.right; }
+};
+
+// Measure the strongest fundamental in a band using a Hann window. The
+// sustained Ocarina patch has little vibrato and one active partial.
+static double frequency(const std::vector<float> &samples, int begin, int length,
+                        double low, double high) {
+    std::vector<double> window;
+    for (int i = 0; i < length; i += 4)
+        window.push_back(samples.at(begin+i) * (1 - std::cos(6.283185307 * i / length)));
+    double best = 0, peak = 0;
+    for (double hz = low; hz <= high; hz += 0.25) {
+        const double c = 2 * std::cos(6.283185307 * hz / 16000);
+        double u = 0, v = 0;
+        for (double x : window) {
+            const double next = x + c*u - v;
+            v = u;
+            u = next;
+        }
+        const double power = u*u + v*v - c*u*v;
+        if (power > peak) { best = hz; peak = power; }
+    }
+    assert(peak > 0);
+    return best;
+}
+
+static void performanceTest() {
+    reset();
+    send({0xc0, 79, 0xb0, 91, 0, 0x90, 60, 100});
+    auto measure = [] {
+        std::vector<float> l(24000), r(l.size());
+        assert(X68Native_Render(l.data(), r.data(), l.size()));
+        return frequency(l, 8000, 16000, 180, 580);
+    };
+    const double base = measure();
+    send({0xe0, 127, 127});
+    const double up = measure();
+    send({0, 0}); // running status
+    const double down = measure();
+    send({0xb0, 101, 0, 100, 0, 6, 12, 0xe0, 127, 127});
+    const double octave = measure();
+    send({0xe0, 0, 64, 0xb0, 101, 0, 100, 1, 6, 96, 38, 0});
+    const double fine = measure();
+    send({0xb0, 100, 1, 6, 64, 100, 2, 6, 76, 101, 127, 100, 127, 6, 64});
+    const double coarse = measure();
+    std::printf("C4 %.2f, +2 %.2f, -2 %.2f, +12 %.2f, +50 cents %.2f, coarse %.2f Hz\n",
+                base, up, down, octave, fine, coarse);
+    assert(std::abs(base-261.63) < 5);
+    for (auto sample : {up / std::exp2(2./12), down * std::exp2(2./12), octave/2,
+                        fine / std::exp2(0.5/12), coarse/2})
+        assert(std::abs(sample - base) < 2);
+
+    reset();
+    send({0xc0, 79, 0xb0, 91, 0, 5, 68, 65, 127, 84, 48});
+    const Audio slide;
+    const auto first = frequency(slide.left, 1600, 4000, 100, 310);
+    const auto middle = frequency(slide.left, 9600, 4000, 100, 310);
+    const auto last = frequency(slide.left, 24000, 8000, 100, 310);
+    std::printf("Portamento %.2f -> %.2f -> %.2f Hz\n", first, middle, last);
+    assert(first < middle && middle < last && std::abs(last-base) < 3);
+
+    reset();
+    send({0xb0, 99, 1, 98, 0x20, 6, 40, 38, 127});
+    const Audio nrpn;
+    reset();
+    send(dt1(0x11, 0x32, {40}));
+    assert(nrpn == Audio());
+    auto held = [](bool modify) {
+        reset();
+        send({0xc0, 81, 0x90, 60, 90});
+        std::vector<float> left(4096), right(4096);
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        if (modify) send({0xb0, 99, 1, 98, 0x20, 6, 22});
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        return left;
+    };
+    assert(held(true) != held(false));
+    reset();
+    send({0xb9, 99, 0x1a, 98, 38, 6, 0});
+    assert(Audio(9, 38).l == 0);
+}
+
+static void allocationTest() {
+    // Isolate the first part following overload. Identical synchronized
+    // partials add linearly, so the amplitude counts the remaining slots.
+    auto remaining = [](unsigned part, unsigned preset, bool custom) {
+        reset();
+        if (custom) {
+            Bytes reserve(16, 0);
+            reserve[15] = 3;
+            send(dt1(1, 0x10, reserve));
+        }
+        const uint8_t cc = 0xb0 + part;
+        send({cc, 91, 0, uint8_t(0xc0 + part), 79});
+        for (int i = 0; i < 6; ++i) send({uint8_t(0x90 + part), 60, 70});
+        send({0xb1, 91, 0, 0xc1, uint8_t(preset)});
+        for (int i = 0; i < 20; ++i) send({0x91, 55, 80});
+        send({0xb1, 120, 0});
+        float l[4096], r[4096];
+        assert(X68Native_Render(l, r, 4096));
+        double sum = 0;
+        for (float x : l) sum += x*x;
+        return std::sqrt(sum);
+    };
+    const double six = remaining(0, 79, false);
+    const double four = remaining(15, 79, false);
+    const double three = remaining(15, 80, true);
+    const double zero = remaining(15, 80, false);
+    std::printf("Overload: %.2f, %.2f, %.2f, %.2f remaining partials\n",
+                6., 6*four/six, 6*three/six, 6*zero/six);
+    assert(six > 0 && std::abs(6*four/six - 4) < 0.01);
+    assert(std::abs(6*three/six - 3) < 0.01 && zero == 0);
+
+    // A 25th partial should evict only the first note on this part.
+    auto chord = [](unsigned skip) {
+        reset();
+        send({0xc0, 79, 0xb0, 91, 0});
+        for (unsigned i = skip; i < 25; ++i) send({0x90, uint8_t(48+i), 45});
+        std::vector<float> left(4096), right(4096);
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        return left;
+    };
+    const auto full = chord(0), withoutFirst = chord(1);
+    for (size_t i = 0; i < full.size(); ++i)
+        assert(std::abs(full[i] - withoutFirst[i]) < 1e-6);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    auto read = [&](std::string name, size_t size) {
+        std::ifstream f(std::string(argv[1]) + "/sc55_" + name + ".bin", std::ios::binary);
+        Bytes data(size);
+        f.read(reinterpret_cast<char *>(data.data()), size);
+        data.resize(f.gcount());
+        assert(f.peek() == EOF && (data.size() == size || (name == "rom2" && data.size() == 0x40000)));
+        return data;
+    };
+    auto cpu = read("rom1", 0x8000), rom = read("rom2", 0x80000);
+    auto a = read("waverom1", 0x100000), b = read("waverom2", 0x100000), c = read("waverom3", 0x100000);
+    assert(X68Native_Load(cpu.data(), cpu.size(), rom.data(), rom.size(), a.data(), b.data(), c.data(), a.size()));
+    const Audio base;
+    assert(base.l > 0);
+    reset();
+    // These v1.21 instruments use alternating loops spanning the full sample.
+    for (uint8_t program : {49, 119}) {
+        send({0xc0, program, 0xb0, 91, 0});
+        assert(Audio().l > 0.001);
+        reset();
+    }
+    const auto mute = dt1(0, 4, {0});
+    for (uint8_t v : mute) send({v, 0xf8});
+    assert(Audio().l == 0);
+    reset();
+    assert(Audio() == base);
+    for (unsigned i : {1, 2, 3, 4, 9}) {
+        reset();
+        auto bad = mute;
+        bad[i] ^= 1;
+        send(bad);
+        assert(Audio() == base);
+    }
+    reset();
+    send(dt1(0, 4, {0, 127}));
+    send(dt1(0, 4, Bytes(129, 0)));
+    send({0xf0, 0x41, 0x10});
+    assert(Audio() == base);
+    reset();
+    send(dt1(0, 4, {64}));
+    const Audio half;
+    // Rounding happens after master volume. Bound the RMS error in DAC units.
+    const double error = std::abs(std::sqrt(half.l) - std::sqrt(base.l) * 64 / 127);
+    assert(error / std::sqrt(base.left.size()) < 1.0 / 32768);
+    reset();
+    send(dt1(0x11, 0x1c, {1}));
+    send(dt1(0x11, 0x22, {0}));
+    const Audio left;
+    assert(left.l > 0 && left.r < left.l * 0.001);
+    reset();
+    send(dt1(0x11, 2, {16}));
+    assert(Audio().l == 0);
+    reset();
+    send(dt1(0x11, 0, {0, 40}));
+    const Audio violin;
+    reset();
+    send({0xc0, 40});
+    assert(Audio() == violin && !(base == violin));
+    reset();
+    send(dt1(0x11, 0x32, {40}));
+    const Audio dark;
+    assert(dark.high / dark.l < base.high / base.l);
+    reset();
+    send(dt1(0x11, 0x16, {76}));
+    const Audio shifted;
+    reset();
+    assert(shifted == Audio(0, 72));
+    reset();
+    send(dt1(0x11, 0x15, {1}));
+    assert(Audio(0, 38).l > 0);
+    reset();
+    send(dt1(0x02, 38, {0}, 0x41));
+    assert(Audio(9, 38).l == 0);
+    reset();
+    assert(Audio(9, 38).l > 0);
+    reset();
+    send(dt1(0x10, 0x15, {2}));
+    send(dt1(0x18, 38, {0}, 0x41));
+    assert(Audio(9, 38).l == 0);
+    for (unsigned i = 0; i < 8; ++i) {
+        reset();
+        send(dt1(1, 0x30, {uint8_t(i)}));
+        send(dt1(1, 0x38, {uint8_t(i)}));
+        send(dt1(0x11, 0x21, {100, 100}));
+        const Audio wet;
+        assert(wet.left != wet.right && !(wet == base));
+        reset();
+        assert(Audio() == base);
+    }
+    std::printf("Master ratio %.4f, normalized first difference %.7f -> %.7f, 8 macro pairs OK\n",
+                std::sqrt(half.l / base.l), base.high/base.l, dark.high/dark.l);
+    reset();
+    send({0xc0, 118, 0xb0, 91, 0});
+    const Audio synthDrum;
+    const auto early = frequency(synthDrum.left, 3000, 1280, 50, 400);
+    const auto late = frequency(synthDrum.left, 9000, 1280, 50, 400);
+    std::printf("Synth Drum dominant frequency %.2f -> %.2f Hz\n", early, late);
+    // Same 20 ms windows on the v1.21 reference give about 217 and 167 Hz.
+    assert(std::abs(early - 217) < 10 && std::abs(late - 167) < 10);
+    reset();
+    send({0xc0, 118, 0xb0, 91, 0});
+    const Audio lowDrum(0, 48);
+    const double lowPitch = frequency(lowDrum.left, 2600, 2304, 70, 250);
+    const double midPitch = frequency(synthDrum.left, 2600, 2304, 120, 310);
+    // At this point in the sweep the reference pitches are ~154 and 216 Hz.
+    assert(std::abs(lowPitch - 154) < 6 && std::abs(midPitch / lowPitch - std::sqrt(2.)) < 0.05);
+    performanceTest();
+    allocationTest();
+    X68Native_Unload();
+}
