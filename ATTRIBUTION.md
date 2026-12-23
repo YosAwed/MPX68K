@@ -20,6 +20,34 @@ provenance of the third-party code vendored in this repository.
   document as requiring separate permission; neither is included in
   MPX68K.
 
+## Musashi — MC68000 CPU core
+
+- **Location**: `X68000 Shared/px68k/m68000/musashi/`; the interface to the
+  emulator is `X68000 Shared/px68k/m68000/musashi_adapter.c`
+- **Upstream**: <https://github.com/kstenerud/Musashi>
+- **Revision**: `313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd`
+- **Author**: Copyright Karl Stenerud. FPU code by R. Belmont.
+- **License**: MIT. The text is in the source headers and `readme.txt`, and
+  is reproduced in `LICENSES/THIRD_PARTY_NOTICES.txt`.
+- **Not included**: upstream's `m68kmmu.h` (PMMU emulation). It carries a
+  separate MAME Team copyright without license terms, and an MC68000 has no
+  PMMU.
+- **Modifications**: `m68k_in.c`, `m68kconf.h`, `m68kcpu.c` and `m68kcpu.h`
+  are changed from that revision. `mpx68000_fault.h` and `mpx68000_ops.h` are
+  MPX68K's additions. `m68kops.c` and `m68kops.h` are generated from
+  `m68k_in.c`. See `MPX68K.md` in the same directory.
+
+## SoftFloat — floating-point routines used by Musashi
+
+- **Location**: `X68000 Shared/px68k/m68000/musashi/softfloat/`
+- **Author**: John R. Hauser, Release 2b
+- **Provenance**: A derivative repackaged by MAME and distributed with
+  Musashi. The files are identical to those in the Musashi revision above.
+- **License**: SoftFloat 2b terms, reproduced in
+  `LICENSES/THIRD_PARTY_NOTICES.txt`. They restrict use to those who take
+  responsibility for losses and indemnify John Hauser and the International
+  Computer Science Institute.
+
 ## C68K — M68000 CPU emulator
 
 - **Location**: `X68000 Shared/px68k/m68000/c68k/` (built as a static
@@ -50,6 +78,10 @@ provenance of the third-party code vendored in this repository.
 - **Notes**: FM synthesis core used for OPM (YM2151) emulation. The source
   headers credit Tatsuyuki Satoh (fm.c for M.A.M.E.), Hiromitsu Shioya
   (ADPCM-A), DMP-SOFT (OPNB), and KAJA (test program).
+- **Terms in short**: state the origin (author and copyright), distribute
+  only as free software, state any changes to the source, and ship the readme
+  unmodified with the source. Building it into commercial software, shareware
+  included, needs cisc's prior consent.
 
 ## win32api compatibility layer / dosio
 

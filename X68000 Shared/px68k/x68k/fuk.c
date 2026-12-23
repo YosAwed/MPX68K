@@ -27,9 +27,8 @@
 #include "dmac.h"
 #include "x68kmemory.h"
 
-#if defined(HAVE_C68K)
-#include "../m68000/c68k/c68k.h"
-extern c68k_struc C68K;
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+#include "../m68000/m68000.h"
 #endif
 
 #include <stdio.h>
@@ -687,9 +686,9 @@ void FUK_Tick(int clk10m)
 	if (s_traceOn > 0 && s_now >= s_nextSnapshot) {
 		// twice a second: where the CPU is and what is pending
 		s_nextSnapshot = s_now + 5000000;
-#if defined(HAVE_C68K)
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 		FUK_Trace("cpu PC=%06X SR=%04X irq1=%d IOC=%02X signal=%02X mode=%s",
-		          (unsigned)(C68k_Get_PC(&C68K) & 0xFFFFFF), (unsigned)(C68k_Get_SR(&C68K) & 0xFFFF),
+		          (unsigned)(m68000_get_reg(M68K_PC) & 0xFFFFFF), (unsigned)(m68000_get_reg(M68K_SR) & 0xFFFF),
 		          IRQH_IRQ[1], IOC_IntStat, s_signal, kModeName[s_mode]);
 #else
 		FUK_Trace("time %lld IOC=%02X signal=%02X mode=%s", s_now, IOC_IntStat, s_signal, kModeName[s_mode]);

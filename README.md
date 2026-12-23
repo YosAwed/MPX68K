@@ -13,7 +13,7 @@ MPX68K provides authentic Sharp X68000 emulation with modern Swift UI frameworks
 
 ### Core Emulation
 - **X68000 Hardware Emulation**: CPU, sound, graphics, and I/O
-- **M68000 CPU**: Powered by C68K emulator core
+- **M68000 CPU**: Musashi in MC68000 mode
 - **Adjustable Clock Speed**: 1 / 10 / 16 / 24 (default) / 40 / 50 MHz, run at the nominal cycle rate (16 MHz is the XVI's 50/3 MHz)
 - **Emulation Speed**: Normal / Turbo 2x–5x / No-Wait for fast-forwarding (sound keeps its pitch)
 - **FM Sound Synthesis**: High-quality audio via fmgen (OPM + ADPCM)
@@ -136,7 +136,7 @@ You need Apple Developer Account for using XCode and certification.
    - Build and run (⌘+R)
 
 ### Dependencies
-The app links against the c68k CPU emulator static library. If the build can't find it, build the `c68k mac` scheme in `c68k/c68k.xcodeproj` first (see [Building](#building)).
+The macOS target compiles Musashi directly. C68K remains available for comparison.
 
 ## Usage
 
@@ -428,7 +428,7 @@ MPX68K uses a multi-layered architecture that bridges modern Swift UI frameworks
 - **CRT/** / **Superimpose/**: CRT display pipeline and background video
 - **MonitorView.swift**: Machine Monitor window (macOS)
 - **px68k/**: Complete X68000 hardware emulation in C/C++
-- **c68k/**: Independent M68000 CPU emulator (static library)
+- **c68k/**: C68K CPU emulator project (reference core, not linked into the app)
 
 For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -531,7 +531,7 @@ MPX68K/
 ├── X68000 macOS/           # macOS-specific code
 │   ├── AppDelegate.swift   # Menu integration
 │   └── GameViewController.swift # Main view controller
-├── c68k/                   # M68000 CPU emulator (static lib)
+├── c68k/                   # C68K reference core (not linked into the app)
 │   └── c68k.xcodeproj      # Independent build system
 ├── tests/                  # Host-side unit tests (core, keyboard, SC-55)
 ├── tools/                  # Self-booting test disks and the DMG release script
@@ -550,8 +550,6 @@ MPX68K/
 
 #### Build Commands
 ```bash
-# Build the C68K static library first
-xcodebuild -project c68k/c68k.xcodeproj -scheme "c68k mac" -configuration Debug
 
 # Clean build
 xcodebuild -project X68000.xcodeproj -scheme "X68000 macOS" -configuration Debug clean build
@@ -570,12 +568,12 @@ tools/release/make-dmg.sh
 ```bash
 # Emulation-core unit tests (any platform with a C compiler; CI runs them on Linux)
 make -C tests/core
+make -C tests/core musashi
 ```
 CI (GitHub Actions) runs the core tests on Linux and builds the macOS app on every push and pull request.
 
-#### Dependencies Build Order
-1. **C68K Library**: Build the `c68k mac` scheme (produces `libc68k_mac.a` / `libc68k_mac_DEBUG.a`)
-2. **Main Project**: Links against the C68K static library
+#### CPU core comparison
+[Migration notes and test commands](X68000%20Shared/px68k/m68000/musashi/MPX68K.md)
 
 #### Code Quality
 - **Zero Compiler Warnings**: Clean builds with no warnings
@@ -600,8 +598,9 @@ See [LICENSE](LICENSE) for the license summary and [ATTRIBUTION.md](ATTRIBUTION.
 # Third-Party Notices
 
 - **px68k** (hissorii/px68k) — upstream emulator core, derived from WinX68k by Kenjo (けろぴー). WinX68k terms: `LICENSES/kero_src.txt`.
+- **[Musashi](https://github.com/kstenerud/Musashi)** — MC68000 CPU core by Karl Stenerud, MIT, modified for MPX68K. It includes **SoftFloat** 2b by John R. Hauser. Notices and license texts are in `LICENSES/THIRD_PARTY_NOTICES.txt`.
 - **C68K** by Stephane Dallongeville — MC68000 CPU emulator, GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`).
-- **fmgen** by cisc — FM/PSG sound implementation. Unmodified terms: `X68000 Shared/px68k/fmgen/readme.txt`. Local changes: `X68000 Shared/px68k/fmgen/MODIFICATIONS.md`.
+- **fmgen** — FM/PSG sound implementation. Copyright (C) cisc 1998, 2003. Modified for px68k / MPX68K; see the [original terms (Japanese, EUC-JP)](X68000%20Shared/px68k/fmgen/readme.txt) and the [list of changes](X68000%20Shared/px68k/fmgen/MODIFICATIONS.md).
 - **FUK.java** from XEiJ+t by TNB製作所 — FLOPPY Ukun support, ported to C (`X68000 Shared/px68k/x68k/fuk.c`) with the author's permission.
 - **d68k**, **BSD host and file I/O code**, and **AnalogJoystick** — notices and license texts are in `LICENSES/THIRD_PARTY_NOTICES.txt`.
 
@@ -613,7 +612,7 @@ No SHARP ROMs are bundled. See [ROM Files Setup](#rom-files-setup) for download 
 ## Acknowledgments
 
 - **px68k**: Original X68000 emulator core
-- **C68K**: M68000 CPU emulator
+- **Musashi**: MC68000
 - **fmgen**: FM sound synthesis library
 - **TNB製作所 (たんぼ)**: For FLOPPY Ukun, for permission to port FUK.java from XEiJ+t, and for explaining how the unit is meant to be driven
 - **Sharp**: Original X68000 computer system

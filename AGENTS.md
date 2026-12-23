@@ -3,13 +3,13 @@
 ## Project Structure & Module Organization
 - `X68000 Shared/`: Cross‑platform Swift code (GameScene, FileSystem, X68Logger, X68Security, px68k core).
 - `X68000 macOS/`: macOS UI, app lifecycle, menus, entitlements; SwiftUI panels hosted via `NSHostingView` (`SoftwareKeyboard.swift`, `MonitorView.swift`, `CRTSettingsPanel` in `GameViewController.swift`).
-- `c68k/`: Independent M68000 CPU emulator Xcode project (static library dependency).
+- `c68k/`: Xcode project for the C68K CPU emulator, a reference core the app does not link (the app compiles Musashi from `X68000 Shared/px68k/m68000/musashi/`).
 - `zsrc/`: Standalone C++ X68000Z emulator sources.
 - `build/`: Generated archives/packages; do not edit by hand. See `README.md` and `ARCHITECTURE.md` for deeper context.
 
 ## Build, Test, and Development Commands
 - Open in Xcode: `open X68000.xcodeproj` (primary workflow; run the “X68000 macOS” scheme with ⌘R).
-- Build dependency: `xcodebuild -project c68k/c68k.xcodeproj -scheme "c68k" -configuration Debug`.
+- Core tests: `make -C tests/core` and `make -C tests/core musashi` (the app's CPU core). The app needs no library built first.
 - Debug build: `xcodebuild -project X68000.xcodeproj -scheme "X68000 macOS" -configuration Debug build`.
 - Release/archiving: adjust `-configuration Release` or add `archive` as needed.
 

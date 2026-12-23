@@ -1,10 +1,11 @@
 /* Host-side test for the 68000 core's illegal instruction exception. Opcodes
  * that are not 68000 instructions (MOVEC, MOVE from CCR, BKPT and the like)
- * must take vector 4, the way IPL ROMs tell a 68000 from a 68010 or later. */
+ * must take vector 4, the way IPL ROMs tell a 68000 from a 68010 or later.
+ * Opcodes $Fxxx must take vector 11 (line F). */
 #include <stdio.h>
 #include <string.h>
 
-#include "c68k/c68k.h"
+#include "test_mpu.h"
 
 static unsigned char mem[0x10000];     /* stored the way the emulator keeps RAM: bytes swapped in pairs */
 static int failures = 0;
@@ -45,22 +46,31 @@ static void boot(void)
     C68k_Reset(&C68K);
 }
 
-static void check_illegal(u32 opcode, u32 ext, const char *what)
+static void check_trap(u32 opcode, u32 ext, u32 vector, const char *what)
 {
     char name[128];
 
     boot();
+    if (vector != 4) {
+        poke32(0x0010, 0);
+        poke32(vector * 4, 0x00000600);
+    }
     poke16(0x0400, opcode);
     poke16(0x0402, ext);
     poke16(0x0404, 0x60fe);            /* bra.s * */
     C68k_Exec(&C68K, 200);
 
-    snprintf(name, sizeof(name), "%s: vector 4 handler runs", what);
+    snprintf(name, sizeof(name), "%s: vector %u handler runs", what, (unsigned)vector);
     CHECK(C68k_Get_PC(&C68K) == 0x0600, name);
     snprintf(name, sizeof(name), "%s: a 6-byte frame was pushed", what);
     CHECK(C68k_Get_AReg(&C68K, 7) == 0x8000 - 6, name);
     snprintf(name, sizeof(name), "%s: the frame holds the instruction's own address", what);
     CHECK(peek32(0x8000 - 4) == 0x0400, name);
+}
+
+static void check_illegal(u32 opcode, u32 ext, const char *what)
+{
+    check_trap(opcode, ext, 4, what);
 }
 
 int main(void)
@@ -69,6 +79,11 @@ int main(void)
     check_illegal(0x4e7a, 0x0801, "MOVEC VBR,D0");
     check_illegal(0x42c0, 0x4e71, "MOVE CCR,D0");
     check_illegal(0x4848, 0x4e71, "BKPT #0");
+
+    /* MOVE16 (68040) must not copy memory on a 68000. */
+    check_trap(0xf620, 0x9000, 11, "MOVE16 (A0)+,(A1)+");
+    check_trap(0xf627, 0x8000, 11, "MOVE16 (A7)+,(A0)+");
+    check_trap(0xff09, 0x4e71, 11, "line F ($FF09, a DOS call)");
 
     /* XEiJ IPLROM 1.6 sets d7 to the MPU type this way: MOVEC traps on a
      * 68000 and the handler resumes at a0 with d7 still 0. */

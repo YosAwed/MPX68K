@@ -1,3 +1,5 @@
+// Derived from fmgen, Copyright (C) cisc 1998, 2003. Added for MPX68K; not part
+// of the original fmgen and not compiled into the app. See MODIFICATIONS.md and readme.txt.
 // Optimized implementations for FM synthesis
 #include "fmgen.h"
 #include "fmgen_simd.h"

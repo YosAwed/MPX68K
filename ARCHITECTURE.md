@@ -25,7 +25,7 @@ graph TB
     end
     
     subgraph "CPU Emulator"
-        C68K[C68K Library<br/>M68000 CPU Core]
+        Musashi[Musashi<br/>M68000 CPU Core]
     end
     
     subgraph "Apple Frameworks"
@@ -55,12 +55,12 @@ graph TB
     PX68K --> FMGen
     PX68K --> X68KHW
     
-    M68K --> C68K
+    M68K --> Musashi
     
     style macOS fill:#e8f5e8
     style GameScene fill:#fff3e0
     style PX68K fill:#fce4ec
-    style C68K fill:#f3e5f5
+    style Musashi fill:#f3e5f5
 ```
 
 ## Platform Architecture
@@ -97,14 +97,14 @@ sequenceDiagram
     participant Swift_UI
     participant GameScene
     participant PX68K_Core
-    participant C68K_CPU
+    participant Musashi_CPU
     participant Audio_System
     
     User->>Swift_UI: Input (Keyboard/Mouse/Gamepad)
     Swift_UI->>GameScene: Process Input
     GameScene->>PX68K_Core: Emulation Step
-    PX68K_Core->>C68K_CPU: Execute CPU Instructions
-    C68K_CPU-->>PX68K_Core: CPU State Update
+    PX68K_Core->>Musashi_CPU: Execute CPU Instructions
+    Musashi_CPU-->>PX68K_Core: CPU State Update
     PX68K_Core->>Audio_System: Generate Audio
     Audio_System-->>Swift_UI: Audio Output
     PX68K_Core-->>GameScene: Screen Update
@@ -254,34 +254,28 @@ graph TD
         SwiftCode[Swift Source Code]
         CCode[C Source Code]
         CPPCode[C++ Source Code]
-        C68KSource[C68K Source Code]
+        MusashiSource[Musashi and MPX68K adapter]
     end
     
     subgraph "Build Process"
-        C68KBuild[C68K Static Library Build]
         MainBuild[Main Project Build]
         BridgingHeaders[Bridging Headers]
     end
     
     subgraph "Output"
-        C68KLib[libc68k.a]
         macOSApp[macOS App Bundle]
     end
     
-    C68KSource --> C68KBuild
-    C68KBuild --> C68KLib
     
     SwiftCode --> MainBuild
+    MusashiSource --> MainBuild
     CCode --> MainBuild
     CPPCode --> MainBuild
-    C68KLib --> MainBuild
     BridgingHeaders --> MainBuild
     
     MainBuild --> macOSApp
     
-    style C68KBuild fill:#f3e5f5
     style MainBuild fill:#fff3e0
-    style C68KLib fill:#e1f5fe
 ```
 
 ## Key Design Patterns
@@ -302,7 +296,7 @@ graph TD
 - **Input Bridge**: Unified input system across different input methods
 
 ### 4. Emulation Core Isolation
-- **Static Library**: C68K CPU emulator as independent static library
+- **CPU**: The macOS target builds Musashi directly. C68K remains a reference for host tests.
 - **C/C++ Core**: px68k emulation engine in separate language layer
 - **Minimal Dependencies**: Clean separation between emulation and UI layers
 

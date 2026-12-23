@@ -785,8 +785,8 @@ BYTE FASTCALL SASI_Read(DWORD adr)
 
 #if defined (HAVE_CYCLONE)	
 		fprintf(fp, "Read  - Adr:%08X  Ret:%02X  Phase:%d BufPtr:%d  (Time:%08X)  @ $%08X\n", adr, ret, SASI_Phase, SASI_BufPtr, timeGetTime(), m68000_get_reg(M68K_PC));
-#elif defined (HAVE_C68K)
-		fprintf(fp, "Read  - Adr:%08X  Ret:%02X  Phase:%d BufPtr:%d  (Time:%08X)  @ $%08X\n", adr, ret, SASI_Phase, SASI_BufPtr, timeGetTime(), C68k_Get_PC(&C68K));
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+		fprintf(fp, "Read  - Adr:%08X  Ret:%02X  Phase:%d BufPtr:%d  (Time:%08X)  @ $%08X\n", adr, ret, SASI_Phase, SASI_BufPtr, timeGetTime(), m68000_get_reg(M68K_PC));
 #endif /* HAVE_C68K */
 		fclose(fp);
 	}
@@ -797,8 +797,8 @@ BYTE FASTCALL SASI_Read(DWORD adr)
 	if (s_sasi_access_trace) {
 		extern void SCSI_LogText(const char *text);
 		DWORD pc = 0;
-#if defined(HAVE_C68K)
-		pc = C68k_Get_PC(&C68K) & 0x00ffffff;
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+		pc = m68000_get_reg(M68K_PC) & 0x00ffffff;
 #endif
 		char sl[128];
 		snprintf(sl, sizeof(sl), "SASI_R adr=$%06X ret=$%02X Phase=%d pc=$%06X",
@@ -983,8 +983,8 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 	if (s_sasi_access_trace) {
 		extern void SCSI_LogText(const char *text);
 		DWORD wpc = 0;
-#if defined(HAVE_C68K)
-		wpc = C68k_Get_PC(&C68K) & 0x00ffffff;
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+		wpc = m68000_get_reg(M68K_PC) & 0x00ffffff;
 #endif
 		char sl[128];
 		snprintf(sl, sizeof(sl), "SASI_W adr=$%06X data=$%02X Phase=%d pc=$%06X",
@@ -1000,8 +1000,8 @@ void FASTCALL SASI_Write(DWORD adr, BYTE data)
 
 #if defined (HAVE_CYCLONE)
 		fprintf(fp, "Write - Adr:%08X Data:%02X  Phase:%d  (Time:%08X)  @ $%08X\n", adr, data, SASI_Phase, timeGetTime(), m68000_get_reg(M68K_PC));
-#elif defined (HAVE_C68K)
-		fprintf(fp, "Write - Adr:%08X Data:%02X  Phase:%d  (Time:%08X)  @ $%08X\n", adr, data, SASI_Phase, timeGetTime(), C68k_Get_PC(&C68K));
+#elif defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+		fprintf(fp, "Write - Adr:%08X Data:%02X  Phase:%d  (Time:%08X)  @ $%08X\n", adr, data, SASI_Phase, timeGetTime(), m68000_get_reg(M68K_PC));
 #endif
 		fclose(fp);
 	}

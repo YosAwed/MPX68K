@@ -1,6 +1,8 @@
 // ---------------------------------------------------------------------------
 //	OPM interface
 //	Copyright (C) cisc 1998, 2003.
+//	Modified for px68k / MPX68K. See MODIFICATIONS.md in this directory for what was
+//	changed, and readme.txt for the original terms by cisc.
 // ---------------------------------------------------------------------------
 
 #include "headers.h"
@@ -17,7 +19,7 @@ int OPM::amtable[4][OPM_LFOENTS] = { -1, };
 int OPM::pmtable[4][OPM_LFOENTS];
 
 // ---------------------------------------------------------------------------
-//	����
+//	構築
 //
 OPM::OPM()
 {
@@ -32,7 +34,7 @@ OPM::OPM()
 }
 
 // ---------------------------------------------------------------------------
-//	�����
+//	初期化
 //
 bool OPM::Init(uint c, uint rf, bool ip)
 {
@@ -47,7 +49,7 @@ bool OPM::Init(uint c, uint rf, bool ip)
 }
 
 // ---------------------------------------------------------------------------
-//	������
+//	再設定
 //
 bool OPM::SetRate(uint c, uint r, bool)
 {
@@ -61,7 +63,7 @@ bool OPM::SetRate(uint c, uint r, bool)
 }
 
 // ---------------------------------------------------------------------------
-//	�����ͥ�ޥ���������
+//	チャンネルマスクの設定
 //
 void OPM::SetChannelMask(uint mask)
 {
@@ -70,7 +72,7 @@ void OPM::SetChannelMask(uint mask)
 }
 
 // ---------------------------------------------------------------------------
-//	�ꥻ�å�
+//	リセット
 //
 void OPM::Reset()
 {
@@ -88,7 +90,7 @@ void OPM::Reset()
 }
 
 // ---------------------------------------------------------------------------
-//	����˰�¸����ơ��֥�κ���
+//	設定に依存するテーブルの作成
 //
 void OPM::RebuildTimeTable()
 {
@@ -109,7 +111,7 @@ void OPM::RebuildTimeTable()
 }
 
 // ---------------------------------------------------------------------------
-//	�����ޡ� A ȯ�������٥�� (CSM)
+//	タイマー A 発生時イベント (CSM)
 //
 void OPM::TimerA()
 {
@@ -124,7 +126,7 @@ void OPM::TimerA()
 }
 
 // ---------------------------------------------------------------------------
-//	��������
+//	音量設定
 //
 void OPM::SetVolume(int db)
 {
@@ -136,7 +138,7 @@ void OPM::SetVolume(int db)
 }
 
 // ---------------------------------------------------------------------------
-//	���ơ������ե饰����
+//	ステータスフラグ設定
 //
 void OPM::SetStatus(uint bits)
 {
@@ -148,7 +150,7 @@ void OPM::SetStatus(uint bits)
 }
 
 // ---------------------------------------------------------------------------
-//	���ơ������ե饰���
+//	ステータスフラグ解除
 //
 void OPM::ResetStatus(uint bits)
 {
@@ -161,7 +163,7 @@ void OPM::ResetStatus(uint bits)
 }
 
 // ---------------------------------------------------------------------------
-//	�쥸�������쥤�˥ǡ���������
+//	レジスタアレイにデータを設定
 //
 void OPM::SetReg(uint addr, uint data)
 {
@@ -266,7 +268,7 @@ void OPM::SetReg(uint addr, uint data)
 
 
 // ---------------------------------------------------------------------------
-//	�ѥ�᡼�����å�
+//	パラメータセット
 //
 void OPM::SetParameter(uint addr, uint data)
 {
@@ -415,7 +417,7 @@ inline uint OPM::Noise()
 }
 
 // ---------------------------------------------------------------------------
-//	�����ΰ���
+//	合成の一部
 //
 inline void OPM::MixSub(int activech, ISample** idest)
 {
@@ -455,7 +457,7 @@ inline void OPM::MixSubL(int activech, ISample** idest)
 
 
 // ---------------------------------------------------------------------------
-//	���� (stereo)
+//	合成 (stereo)
 //
 void OPM::Mix(Sample* buffer, int nsamples, int rate, BYTE* pbsp, BYTE* pbep)
 {
@@ -475,7 +477,7 @@ void OPM::Mix(Sample* buffer, int nsamples, int rate, BYTE* pbsp, BYTE* pbep)
 
 	if (activech & 0x5555)
 	{
-		// LFO �ȷ�������ӥå� = 1 �ʤ�� LFO �Ϥ�����ʤ�?
+		// LFO 波形初期化ビット = 1 ならば LFO はかからない?
 		if (reg01 & 0x02)
 			activech &= 0x5555;
 
@@ -502,7 +504,7 @@ void OPM::Mix(Sample* buffer, int nsamples, int rate, BYTE* pbsp, BYTE* pbep)
 
 			StoreSample(dest[0], IStoSample(ibuf[1] + ibuf[3]));
 			StoreSample(dest[1], IStoSample(ibuf[2] + ibuf[3]));
-			// PSP�ʳ���rate��0
+			// PSP以外はrateは0
 			dval0 = dest[0];
 			dval1 = dest[1];
 			switch (rate) {

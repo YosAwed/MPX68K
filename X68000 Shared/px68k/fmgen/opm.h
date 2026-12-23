@@ -1,6 +1,8 @@
 // ---------------------------------------------------------------------------
 //	OPM-like Sound Generator
 //	Copyright (C) cisc 1998, 2003.
+//	Modified for px68k / MPX68K. See MODIFICATIONS.md in this directory for what was
+//	changed, and readme.txt for the original terms by cisc.
 // ---------------------------------------------------------------------------
 
 #ifndef FM_OPM_H

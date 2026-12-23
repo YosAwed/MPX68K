@@ -15,7 +15,7 @@ MPX68K は、C で書かれた低レベルのエミュレーションコード�
 
 ### コアエミュレーション
 - **X68000 ハードウェアエミュレーション**: CPU、サウンド、グラフィック、I/O
-- **M68000 CPU**: C68K エミュレータコアを使用
+- **M68000 CPU**: Musashi（MC68000 モード）
 - **CPU クロック切替**: 1 / 10 / 16 / 24（既定）/ 40 / 50 MHz。各クロックの本来のサイクル数で動作します（16 MHz は XVI の 50/3 MHz）
 - **エミュレーション速度**: 通常 / Turbo 2x〜5x / No-Wait による早送り（音程は変わりません）
 - **FM 音源**: fmgen による OPM + ADPCM の高品質な再生
@@ -138,7 +138,7 @@ Xcode での署名に Apple Developer アカウントが必要です。
    - ビルドして実行（⌘R）
 
 ### 依存関係
-アプリは c68k CPU エミュレータの静的ライブラリにリンクします。ライブラリが見つからないというエラーが出る場合は、先に `c68k/c68k.xcodeproj` の `c68k mac` スキームをビルドしてください（[ビルド](#ビルド)を参照）。
+macOS ターゲットは Musashi を直接ビルドします。C68K は比較用に残しています。
 
 ## 使い方
 
@@ -408,7 +408,7 @@ MPX68K は、Swift の UI フレームワークと C/C++ の低レベルなエ�
 - **CRT/** / **Superimpose/**: CRT 表示パイプラインと背景動画
 - **MonitorView.swift**: マシンモニタのウィンドウ（macOS）
 - **px68k/**: C/C++ による X68000 ハードウェアエミュレーション一式
-- **c68k/**: 独立した M68000 CPU エミュレータ（静的ライブラリ）
+- **c68k/**: C68K CPU エミュレータのプロジェクト（比較用のコア。アプリにはリンクしません）
 
 図を含む詳しいアーキテクチャの説明は [ARCHITECTURE.md](ARCHITECTURE.md)（英語）を参照してください。
 
@@ -511,7 +511,7 @@ MPX68K/
 ├── X68000 macOS/           # macOS 固有のコード
 │   ├── AppDelegate.swift   # メニュー
 │   └── GameViewController.swift # メインのビューコントローラ
-├── c68k/                   # M68000 CPU エミュレータ（静的ライブラリ）
+├── c68k/                   # 比較用の C68K コア（アプリにはリンクしない）
 │   └── c68k.xcodeproj      # 独立したビルド設定
 ├── tests/                  # ホスト上で動くユニットテスト（コア、キーボード、SC-55）
 ├── tools/                  # 自己起動するテストディスクと DMG 作成スクリプト
@@ -530,8 +530,6 @@ MPX68K/
 
 #### ビルドコマンド
 ```bash
-# 先に C68K の静的ライブラリをビルド
-xcodebuild -project c68k/c68k.xcodeproj -scheme "c68k mac" -configuration Debug
 
 # クリーンビルド
 xcodebuild -project X68000.xcodeproj -scheme "X68000 macOS" -configuration Debug clean build
@@ -550,12 +548,12 @@ tools/release/make-dmg.sh
 ```bash
 # エミュレーションコアのユニットテスト（C コンパイラがあればどの環境でも可。CI は Linux で実行）
 make -C tests/core
+make -C tests/core musashi
 ```
 CI（GitHub Actions）は、push とプルリクエストのたびに Linux でコアのテストを実行し、macOS アプリをビルドします。
 
-#### 依存関係のビルド順
-1. **C68K ライブラリ**: `c68k mac` スキームをビルド（`libc68k_mac.a` / `libc68k_mac_DEBUG.a` ができます）
-2. **本体**: C68K の静的ライブラリにリンク
+#### MPU コアの比較
+[移行メモとテスト手順](X68000%20Shared/px68k/m68000/musashi/MPX68K.md)
 
 #### コード品質
 - **コンパイラ警告ゼロ**: 警告なしでビルドできる状態を維持
@@ -580,8 +578,9 @@ CI（GitHub Actions）は、push とプルリクエストのたびに Linux で�
 # サードパーティについて
 
 - **px68k**（hissorii/px68k）— 上流のエミュレータコア。Kenjo 氏の WinX68k（けろぴー）から派生しています。WinX68k の条件は `LICENSES/kero_src.txt` です。
+- **[Musashi](https://github.com/kstenerud/Musashi)** — Karl Stenerud 氏の MC68000 CPU コア。MIT ライセンス。MPX68K 用に改変しています。John R. Hauser 氏の **SoftFloat** 2b を含みます。告知とライセンス本文は `LICENSES/THIRD_PARTY_NOTICES.txt` です。
 - **C68K**（Stephane Dallongeville 氏）— MC68000 CPU エミュレータ。GPL-2.0-or-later（`LICENSES/GPL-2.0.txt` を参照）。
-- **fmgen**（cisc 氏）— FM/PSG 音源の実装。改変していない条件文は `X68000 Shared/px68k/fmgen/readme.txt`、変更点は `X68000 Shared/px68k/fmgen/MODIFICATIONS.md` です。
+- **fmgen** — FM/PSG 音源の実装。Copyright (C) cisc 1998, 2003. px68k / MPX68K 用に改変しています。[原文の利用条件（EUC-JP）](X68000%20Shared/px68k/fmgen/readme.txt)と[改変内容](X68000%20Shared/px68k/fmgen/MODIFICATIONS.md)を参照してください。
 - **FUK.java**（TNB製作所、XEiJ+t より）— ふろっぴU君への対応。作者の許可を得て C に移植しました（`X68000 Shared/px68k/x68k/fuk.c`）。
 - **d68k**、**BSD のホスト／ファイル入出力コード**、**AnalogJoystick** — 告知とライセンス本文は `LICENSES/THIRD_PARTY_NOTICES.txt` です。
 
@@ -593,7 +592,7 @@ SHARP の ROM は同梱していません。導入方法は「ROM ファイル�
 ## 謝辞
 
 - **px68k**: オリジナルの X68000 エミュレータコア
-- **C68K**: M68000 CPU エミュレータ
+- **Musashi**: MC68000
 - **fmgen**: FM 音源ライブラリ
 - **TNB製作所（たんぼ氏）**: ふろっぴU君、XEiJ+t の FUK.java の移植の許可、そしてユニットの正しい動かし方を教えていただいたことに
 - **SHARP**: オリジナルの X68000

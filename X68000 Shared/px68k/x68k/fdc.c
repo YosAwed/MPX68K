@@ -20,9 +20,8 @@ int X68000_SCSI_IsMounted(int host, int id);
 int X68000_IsSCSIBootPending(void);
 int SCSI_HasBootActivity(void);
 
-#if defined(HAVE_C68K)
-#include "../m68000/c68k/c68k.h"
-extern c68k_struc C68K;
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+#include "../m68000/m68000.h"
 #endif
 
 static const BYTE CMD_TABLE[32] = {0, 0, 8, 2, 1, 8, 8, 1, 0, 8, 1, 0, 8, 5, 0, 2,
@@ -512,8 +511,8 @@ BYTE FASTCALL FDC_Read(DWORD adr)
 		    X68000_IsSCSIBootPending() &&
 		    !SCSI_HasBootActivity()) {
 			DWORD pc = 0;
-#if defined(HAVE_C68K)
-			pc = C68k_Get_PC(&C68K) & 0x00ffffffU;
+#if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
+			pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
 #endif
 			// IPL fallback code polls $E94001 with different masks.
 			// Feed expected status patterns to avoid dead loops:
