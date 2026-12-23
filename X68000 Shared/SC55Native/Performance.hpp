@@ -12,7 +12,14 @@ struct ControllerMatrix {
     // amplitude, then rate, pitch, filter and amplitude depth of both LFOs.
     static constexpr unsigned fields = 11;
     std::array<std::array<uint8_t, fields>, sources> amount{};
-    std::array<int, sources> value{}; // 0..127, except for the 14-bit bend
+    // What each source adds. It is worked out when a message arrives, so a new
+    // depth or bend range waits for the next message of its source.
+    std::array<std::array<int, fields>, sources> added{};
+
+    // 0..127, except for the 14-bit bend
+    void set(unsigned source, int x) {
+        for (unsigned f = 0; f < fields; ++f) added[source][f] = x ? contribution(source, f, x) : 0;
+    }
 
     static bool centered(unsigned field) { return field < 4 || field == 7; }
 
@@ -40,8 +47,8 @@ struct ControllerMatrix {
         for (unsigned f = 0; f < fields; ++f) {
             int x = 0;
             for (unsigned s = 0; s < sources; ++s) {
-                const int v = s == keyPressure ? int(pressure) : value[s];
-                if (v) x += contribution(s, f, v);
+                if (s != keyPressure) x += added[s][f];
+                else if (pressure) x += contribution(s, f, int(pressure));
             }
             const int y = int(1ull * unsigned(std::min(scale[f].limit, std::abs(x))) * scale[f].gain >> 16);
             total[f] = x < 0 ? -y : y;

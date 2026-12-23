@@ -18,6 +18,7 @@ struct Timing {
     float note = 7, partial = 30, filter = 12; // Preparing a note
     float keyOn = 16.5f, keyOnPartial = 7;      // From there to the key-on
     float mute = 3;                    // From a decision to a cut-off
+    float mono = 113, legato = 497;    // Extra delay of a note that replaces a key of a mono part
     float voice = 25.4f, round = 22;   // Updating a voice, and all other work
     float latency = 5;                 // From the timer to the first voice
     float command = 12, pair = 6;      // From reading the ramps to new commands
@@ -25,7 +26,7 @@ struct Timing {
     Timing() = default;
     Timing(double rate, double processor) {
         tick *= float(rate / 32000);
-        for (float *x : {&byte, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &voice, &round,
+        for (float *x : {&byte, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &mono, &legato, &voice, &round,
                          &latency, &command, &pair})
             *x *= float(rate * processor / 32000);
     }
@@ -44,6 +45,8 @@ struct Voice {
     unsigned ticks = 0;      // Periods of the timer since the last update
     bool used = false;       // Owned by a note
     bool waiting = false;    // Allocated, but not prepared yet
+    float wait = 0;          // Extra delay before the start
+    bool fading = false;     // The volume ends the sound, not the envelope
     bool finished = false;   // A sample without a loop has ended
     bool keyUp = false, sostenuto = false, acceptsOff = true, repeated = false;
     uint64_t age = 0;       // Order of the key-on, or of the release of the slot
@@ -53,7 +56,7 @@ struct Voice {
 
     // Start the wave generator with the registers prepared by the control program.
     void begin(const WaveROM &waves) {
-        chip.running = waves.start(sample, chip);
+        chip.running = waves.start(sample, chip, control.fade == 0);
         if (!chip.running) { used = false; return; }
         chip.cutoff.command(uint16_t((control.initialCutoff & 0xff00) | 0xba));
         chip.cutoff.step(0);
@@ -100,6 +103,7 @@ struct Channel {
     PartEdit edit;
     Performance performance;
     PartState state;
+    unsigned bankSelect = 0;           // Waits for a program change
     unsigned bank = 0, program = 0, assign = 1;
     bool hold = false, sostenuto = false, soft = false, poly = true;
     bool quietest = false;           // Which note a new one replaces, see steal()
@@ -112,6 +116,8 @@ struct Channel {
 struct Synth {
     GSStream gs;
     std::array<std::array<DrumEdit, 128>, 2> maps{};
+    std::array<unsigned, 2> kits{};
+    bool generalMIDI = false;
     int tuning = 0, masterShift = 0, masterPan = 64;
     unsigned masterVolume = 127;
     Tables tables;
@@ -145,9 +151,12 @@ struct Synth {
         return randomState >> 16;
     }
 
-    void reset() {
+    // NRPNs are ignored from power-on until a GM or GS reset.
+    void reset(bool message = false) {
         gs = {};
         maps = {};
+        kits = {};
+        generalMIDI = false;
         masterShift = tuning = 0;
         masterPan = 64;
         masterVolume = 127;
@@ -170,6 +179,7 @@ struct Synth {
             reserve[part] = control.patch(0x18 + part);
             const unsigned base = 0x48 + 112 * part;
             c.edit.rx = i;
+            c.edit.receiveNRPN = message;
             c.edit.rhythm = i == 9;
             c.assign = i != 9;
             c.state.volume = control.patch(base + 8);
@@ -198,8 +208,8 @@ struct Synth {
         v.stop();
         v.age = reuse ? --front : ++sequence;
     }
-    void killNote(uint64_t age) {
-        for (auto &v : voices) if (v.used && v.age == age) kill(v, true);
+    void killNote(uint64_t age, bool reuse) {
+        for (auto &v : voices) if (v.used && v.age == age) kill(v, reuse);
     }
 
     // Take voices from the parts that exceed their reserve, starting with the
@@ -331,13 +341,13 @@ struct Synth {
         return s;
     }
 
-    bool trigger(unsigned ch, unsigned note, unsigned velocity, bool retrigger = false) {
+    bool trigger(unsigned ch, unsigned note, unsigned velocity, float wait = 0,
+                 const std::array<const Partial *, 2> *held = nullptr) {
         VoicePlan plan{};
         Channel &part = channels[ch];
         const auto &edit = part.edit;
         auto &perf = part.performance;
         if (note < edit.low || note > edit.high) return false;
-        if (!retrigger)
             velocity = unsigned(clamp(int(velocity * edit.velocityDepth / 64) + 2 * (int(edit.velocityOffset) - 64), 1, 127));
         const int shift = edit.shift + int(perf.coarse) - 64;
         // The curves of a tone follow the plain key, and the pitch the shifted one.
@@ -347,7 +357,7 @@ struct Synth {
         Drum drum{};
         const bool extra = !edit.rhythm && note >= 125;
         if (edit.rhythm) {
-            if (!control.percussion(part.program, note, plan, drum)) return false;
+            if (!control.percussion(kits[edit.rhythm - 1], note, plan, drum)) return false;
             const auto &change = maps[edit.rhythm - 1][note];
             change.apply(drum, plan.key);
             if (!(drum.flags & 16)) return false;
@@ -367,7 +377,7 @@ struct Synth {
         // Prepare both partials before anything is stolen.
         struct Layered { const Layer *layer; unsigned level, filter; Pitch pitch; int source; } next[2];
         unsigned count = 0, offset = 0;
-        if (edit.rhythm && part.program == 127) offset = control.drumVelocity(note);
+        if (edit.rhythm && kits[edit.rhythm - 1] == 127) offset = control.drumVelocity(note);
         for (unsigned i = 0; i < 2; ++i) {
             if (!(plan.mask & (1u << i))) continue;
             auto &layer = plan.layers[i];
@@ -396,13 +406,26 @@ struct Synth {
         // Repeating a key replaces the note in single mode, and leaves at most
         // one older copy in limited mode.
         if (part.assign < 2) {
-            uint64_t stop = 0;
-            for (auto &v : voices) {
-                if (!v.used || v.part != ch || v.note != note || v.sostenuto) continue;
-                if (!part.assign || v.repeated) stop = stop ? std::min(stop, v.age) : v.age;
-                v.repeated = true;
+            // Search from the oldest note. The search ends at the note that is
+            // stopped, so newer copies are not marked by the same key-on.
+            for (uint64_t after = 0;;) {
+                uint64_t age = UINT64_MAX;
+                for (const auto &v : voices)
+                    if (v.used && v.part == ch && v.note == note && !v.sostenuto && v.age > after)
+                        age = std::min(age, v.age);
+                if (age == UINT64_MAX) break;
+                bool stop = !part.assign;
+                for (auto &v : voices) {
+                    if (!v.used || v.age != age) continue;
+                    stop |= v.repeated;
+                    v.repeated = true;
+                }
+                if (stop) {
+                    killNote(age, !part.assign);
+                    break;
+                }
+                after = age;
             }
-            if (stop) killNote(stop);
         }
         if (!makeRoom(ch, count)) return false;
 
@@ -436,6 +459,13 @@ struct Synth {
             c.part = partState(part, note);
             if (edit.rhythm) c.drum = {true, drum.level, drum.reverb, drum.chorus, drum.pan};
             c.start(tables, control, [this] { return random(); }, partner);
+            if (held) {
+                if (const Partial *old = (*held)[index]) {
+                    c.source = perf.source;
+                    c.glideFrom(tables, *old);
+                }
+                c.fadeIn();
+            }
 
             // The previous sound of the slot fades until the new one starts.
             if (v.silent() || !v.muteIn) v.muteIn = v.chip.running ? unsigned(timing.mute) : 0;
@@ -447,6 +477,8 @@ struct Synth {
             v.instrument = plan.instrument;
             v.layer = index;
             v.startIn = 0;
+            v.wait = wait;
+            v.fading = false;
             v.waiting = v.used = true;
             v.finished = false;
             v.commandsIn = v.ticks = 0;
@@ -463,12 +495,31 @@ struct Synth {
     void noteOn(unsigned ch, unsigned note, unsigned velocity) {
         auto &part = channels[ch];
         if (!part.poly && !part.edit.rhythm) {
-            allOff(ch);
             drop(part, note);
+            const bool legato = part.stacked;
             part.stack[part.stacked++] = uint8_t(note);
             part.held[note] = uint8_t(velocity);
+            return replace(ch, note, velocity, legato);
         }
         trigger(ch, note, velocity);
+    }
+    // A mono part restarts its voices. A glide from a key that is still down
+    // fades the old note out and the new one in.
+    void replace(unsigned ch, unsigned note, unsigned velocity, bool legato) {
+        const auto &perf = channels[ch].performance;
+        const bool glides = legato && (perf.portamento || perf.source >= 0);
+        bool sounds = false;
+        Partial copies[2];
+        std::array<const Partial *, 2> held{};
+        for (auto &v : voices) {
+            if (!v.used || v.part != ch) continue;
+            sounds = true;
+            if (v.sounding()) held[v.layer & 1] = &(copies[v.layer & 1] = v.control);
+            kill(v);
+            v.fading = glides;
+        }
+        trigger(ch, note, velocity, !sounds ? 0 : glides ? timing.legato : timing.mono,
+                glides && sounds ? &held : nullptr);
     }
     static void drop(Channel &part, unsigned note) {
         const auto end = part.stack.begin() + part.stacked;
@@ -481,8 +532,7 @@ struct Synth {
         if (!part.poly && top && part.stacked) {
             // Mono mode returns to the key that is still down.
             const unsigned back = part.stack[part.stacked - 1];
-            allOff(ch);
-            trigger(ch, back, part.held[back]);
+            replace(ch, back, part.held[back], true);
             return;
         }
         // Of two notes on the same key, the older one ends first.
@@ -503,6 +553,22 @@ struct Synth {
                 v.control.released = true;
     }
 
+    // The bank only counts when a program follows. A drum set belongs to the map,
+    // which goes back to the sounds of the set.
+    void programChange(unsigned ch, unsigned bank, unsigned program) {
+        auto &part = channels[ch];
+        if (!part.edit.rhythm) {
+            part.bank = control.melodicBank(bank, program);
+            part.program = program;
+            return;
+        }
+        // The mkII ignores the bank of a drum part and sets that do not exist.
+        const unsigned kit = control.drumSet(program);
+        if (control.model() == Model::mk2 ? kit == ControlROM::none : bank != 0) return;
+        kits[part.edit.rhythm - 1] = kit;
+        maps[part.edit.rhythm - 1] = {};
+    }
+
     void controlChange(unsigned ch, unsigned number, unsigned value) {
         auto &part = channels[ch];
         auto &perf = part.performance;
@@ -521,7 +587,7 @@ struct Synth {
                                    part.edit.rhythm ? maps[part.edit.rhythm-1].data() : nullptr);
                 break;
             case 121:
-                matrix.value = {};
+                matrix.added = {};
                 part.pressure = {};
                 perf.msb = perf.lsb = 127;
                 perf.portamento = false;
@@ -530,10 +596,10 @@ struct Synth {
                 part.hold = part.sostenuto = part.soft = false;
                 for (auto &v : voices) if (v.part == ch) v.sostenuto = false;
                 break;
-            case 0: part.bank = value; break;
-            case 1: matrix.value[ControllerMatrix::modulation] = int(value); break;
+            case 0: if (!generalMIDI) part.bankSelect = value; break;
+            case 1: matrix.set(ControllerMatrix::modulation, int(value)); break;
             case 7: part.state.volume = value; break;
-            case 10: part.state.pan = int(value); break;
+            case 10: part.state.pan = std::max(1, int(value)); break; // Only GS can select random
             case 11: part.state.expression = value; break;
             case 64: part.hold = value >= 64; break;
             case 66:
@@ -553,8 +619,8 @@ struct Synth {
                 if (number >= 126) part.poly = number == 127;
                 break;
         }
-        if (number == part.edit.controller[0]) matrix.value[ControllerMatrix::first] = int(value);
-        if (number == part.edit.controller[1]) matrix.value[ControllerMatrix::second] = int(value);
+        if (number == part.edit.controller[0]) matrix.set(ControllerMatrix::first, int(value));
+        if (number == part.edit.controller[1]) matrix.set(ControllerMatrix::second, int(value));
         if (number == 121 || (number == 65 && part.edit.receivePortamento && !perf.portamento))
             for (auto &v : voices) if (v.part == ch) v.control.glide = 0;
         updateHeld(ch);
@@ -562,6 +628,16 @@ struct Synth {
 
     // Address map: Roland GS model 42H, patch common and patch part.
     void applyGS() {
+        // GM System On
+        if (gs.used == 4 && gs.data[0] == 0x7e && gs.data[1] == 0x7f && gs.data[2] == 9 && gs.data[3] == 1) {
+            reset(true);
+            if (control.model() == Model::mk2) {
+                // GM mode of the mkII: no bank select and no NRPN
+                generalMIDI = true;
+                for (auto &part : channels) part.edit.receiveNRPN = false;
+            }
+            return;
+        }
         if (!gs.complete()) return;
         const unsigned page = gs.data[5], start = gs.data[6];
         const auto *values = gs.data.data() + 7;
@@ -577,7 +653,7 @@ struct Synth {
         }
         if (gs.data[4] != 0x40) return;
         if (page == 0 && start == 0x7f && count == 1) {
-            if (values[0] == 0) reset();
+            if (values[0] == 0) reset(true);
             return;
         }
         if (page == 0) {
@@ -636,6 +712,8 @@ struct Synth {
         const unsigned ch = index == 0 ? 9 : index <= 9 ? index-1 : index;
         auto &part = channels[ch];
         auto &edit = part.edit;
+        // Bank and program are one value.
+        if (start == 1 || (!start && count == 1)) return;
         for (unsigned i = 0; i < count; ++i) {
             const unsigned n = start+i, x = values[i];
             if ((n == 2 && x > 16) || (n == 0x15 && x > 2) ||
@@ -647,8 +725,10 @@ struct Synth {
             const unsigned n = start+i;
             const int x = values[i];
             switch (n) {
-                case 0: part.bank = x; break;
-                case 1: part.program = x; break;
+                case 0:
+                    part.bankSelect = unsigned(x);
+                    programChange(ch, part.bankSelect, values[++i]);
+                    break;
                 case 2:
                     if (edit.rx != unsigned(x)) controlChange(ch, 120, 0);
                     edit.rx = x;
@@ -665,7 +745,11 @@ struct Synth {
                     break;
                 case 0x13: controlChange(ch, x ? 127 : 126, 0); break;
                 case 0x14: part.assign = unsigned(x); break;
-                case 0x15: edit.rhythm = x; break;
+                case 0x15:
+                    // The part starts again with the capital tone.
+                    part.bank = part.program = 0;
+                    edit.rhythm = unsigned(x);
+                    break;
                 case 0x1f: case 0x20: edit.controller[n - 0x1f] = unsigned(x); break;
                 case 0x16: edit.shift = x - 64; break;
                 case 0x19: controlChange(ch, 7, x); break;
@@ -677,17 +761,14 @@ struct Synth {
                 case 0x21: controlChange(ch, 93, x); break;
                 case 0x22: controlChange(ch, 91, x); break;
                 default:
-                    if (n >= 0x30 && n <= 0x37) edit.tone[n-0x30] = x - 64;
+                    if (n >= 0x30 && n <= 0x37) edit.tone[n-0x30] = std::max(-50, std::min(50, x - 64));
                     if (n >= 0x40 && n <= 0x4b) edit.tuning[n-0x40] = x - 64;
             }
         }
     }
 
     void receive(unsigned byte) {
-        if (byte >= 0xf8) {
-            if (byte == 0xff) reset();
-            return;
-        }
+        if (byte >= 0xf8) return; // Real-time messages, System Reset included
         if (byte & 128) {
             status = byte < 0xf0 ? byte : 0;
             pending = false;
@@ -709,11 +790,11 @@ struct Synth {
             auto &part = channels[ch];
             if (part.edit.rx != rx) continue;
             if (op == 14 && part.edit.receiveBend) {
-                part.performance.matrix.value[ControllerMatrix::bend] = int(first | (byte << 7)) - 8192;
+                part.performance.matrix.set(ControllerMatrix::bend, int(first | (byte << 7)) - 8192);
             }
-            if (op == 13) part.performance.matrix.value[ControllerMatrix::channelPressure] = int(byte);
+            if (op == 13) part.performance.matrix.set(ControllerMatrix::channelPressure, int(byte));
             if (op == 10) part.pressure[first] = uint8_t(byte);
-            if (op == 12 && part.edit.programs) part.program = byte;
+            if (op == 12 && part.edit.programs) programChange(ch, part.bankSelect, byte);
             if (op == 11 && part.edit.controllers) controlChange(ch, first, byte);
             if (!part.edit.notes) continue;
             if (op == 9 && byte) noteOn(ch, first, byte);
@@ -764,7 +845,7 @@ struct Synth {
         for (auto &v : voices) {
             if (!v.used || v.age != oldest) continue;
             v.waiting = false;
-            v.startIn = unsigned(delay - timing.keyOnPartial);
+            v.startIn = unsigned(delay - timing.keyOnPartial + v.wait);
         }
         busy += work;
         return true;
@@ -813,7 +894,10 @@ struct Synth {
         double left = 0, right = 0, reverb = 0, chorus = 0;
         for (size_t i = 0; i < polyphony; ++i) {
             Voice &v = voices[i];
-            if (v.muteIn && !--v.muteIn) v.chip.envelope.command(0x00b6);
+            if (v.muteIn && !--v.muteIn) {
+                if (v.fading) v.chip.volume.command(0x00b4);
+                else v.chip.envelope.command(0x00b6);
+            }
             if (v.startIn && !--v.startIn) { v.muteIn = 0; v.begin(waves); }
             if (!v.chip.running) continue;
             if (v.commandsIn && !--v.commandsIn) { v.latch(); v.issue(); }
@@ -829,7 +913,7 @@ struct Synth {
                     v.chip.pitch = v.control.increment;
                 }
             }
-            if (!v.used && v.chip.envelope.value < 1) v.chip.running = false;
+            if (!v.used && (v.chip.envelope.value < 1 || v.chip.volume.value < 1)) v.chip.running = false;
             left += x.left;
             right += x.right;
             reverb += x.reverb;

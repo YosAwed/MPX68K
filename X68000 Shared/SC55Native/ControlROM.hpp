@@ -88,6 +88,10 @@ public:
     unsigned pitchCurve(unsigned curve, unsigned key) const {
         return data.empty() ? 0x8000 : wordAt(curveStart(0xdd32, curve & 7) + 2 * key);
     }
+    // The bank or drum set that a selection really plays, or `none`.
+    static constexpr unsigned none = 128;
+    unsigned melodicBank(unsigned bank, unsigned program) const;
+    unsigned drumSet(unsigned kit) const;
     bool melodic(unsigned bank, unsigned program, unsigned key, VoicePlan &out) const;
     // The multisample is chosen by the key after transposition and tracking.
     bool select(Layer &layer, unsigned key) const;

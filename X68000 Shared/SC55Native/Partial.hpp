@@ -191,6 +191,7 @@ struct Partial {
     unsigned ampKey = 0x100, ampReleaseKey = 0x100, ampAttackVelocity = 0x100, ampVelocity = 0x100;
     unsigned envelope = 0, envelopeCommand = 0;
     unsigned gain = 0, gainCommand = 0;
+    unsigned fade = 0xffff; // Rises in 8 ticks when a mono note glides from a held key
 
     // Filter
     bool bypass = false;
@@ -207,6 +208,7 @@ struct Partial {
     int pitches[6]{}, fromPitch = 0, toPitch = 0, pitchNow = 0, pitchFinal = 0;
     unsigned pitchSteps[5]{}, pitchStep = 0;
     int source = -1, glide = 0; // Portamento
+    int spread = 0;             // Random part of the pitch
     unsigned increment = 0;
 
     // Position and sends
@@ -221,8 +223,8 @@ struct Partial {
         startLFOs(t, next, partner);
         startAmplitude(t, rom);
         startPan(t, next);
-        gain = volume(t);
-        gainCommand = (gain & 0xff00) | 0xba;
+        gain = fade ? volume(t) : 0;
+        gainCommand = (gain & 0xff00) | (fade ? 0xba : 0xb4);
         startFilter(t, rom);
         startPitch(t, rom, next);
         waited = 0;
@@ -234,6 +236,36 @@ struct Partial {
             envelopeCommand = 0xb6;
             amplitude.restart();
         }
+    }
+
+    // Continue the partial of the key that a mono part glides from. The new
+    // sample and pitch take over, and all envelopes and vibratos go on.
+    void glideFrom(const Tables &t, const Partial &old) {
+        const Partial fresh = *this;
+        *this = old;
+        const int shift = fresh.pitch - fresh.spread - (old.pitch - old.spread);
+        for (int *x : {&pitches[0], &pitches[1], &pitches[2], &pitches[3], &pitches[4], &pitches[5],
+                       &fromPitch, &toPitch, &pitchNow})
+            *x = std::max(0, *x + shift);
+        pitch = old.pitch + shift;
+        key = fresh.key;
+        trackedKey = fresh.trackedKey;
+        source = fresh.source;
+        root = fresh.root;
+        loopRoot = fresh.loopRoot;
+        sampleLevel = fresh.sampleLevel;
+        part = fresh.part;
+        // The pitch moves on from where it is, unless CC84 names a key.
+        glide = source < 0 ? old.glide - shift : source * 1000 - pitch;
+        if (!old.glide) glide = slide(t, 1);
+        pitchFinal = std::max(0, pitchFinal - old.glide + shift + glide);
+        increment = t.increment(pitchFinal - root);
+    }
+    void fadeIn() {
+        fade = gain = 0;
+        gainCommand = 0xb4;
+        envelopeCommand = (envelope & 0xff00) | 0xaf;
+        initialCutoff = cutoff;
     }
 
     // One pass of the control program, after `ticks` periods of 8 ms. The ramp
@@ -271,7 +303,7 @@ struct Partial {
         }
         advancePitch();
         stepPitch(t, ticks);
-        stepVolume(t);
+        stepVolume(t, ticks);
         stepPan(t);
     }
 
@@ -503,9 +535,10 @@ private:
         return x >> 16 >= 0xff ? 0xffff : x >> 8;
     }
 
-    void stepVolume(const Tables &t) {
+    void stepVolume(const Tables &t, unsigned ticks) {
         const unsigned old = gain;
-        gain = unsigned(1ull * volume(t) * 0xffff >> 16);
+        fade = std::min(0xffffu, fade + 0x2000 * ticks);
+        gain = unsigned(1ull * volume(t) * fade >> 16);
         const unsigned size = gain > old ? gain - old : old - gain;
         gainCommand = size > 0x10 ? (gain & 0xff00) | 0xb4 : hold;
     }
@@ -678,7 +711,8 @@ private:
         };
         if (common[19]) pitch = above(pitch + int(rom.pitchCurve(common[19], trackedKey)) - 0x8000);
         pitch = above(pitch + (int(p[11]) - 64) * 10);
-        pitch = above(pitch + spread(p[12]));
+        this->spread = spread(p[12]);
+        pitch = above(pitch + this->spread);
         glide = source < 0 ? 0 : source * 1000 - pitch;
 
         const int sensitivity = int(p[34]) - 64;
@@ -724,6 +758,11 @@ private:
         }
     }
 
+    int slide(const Tables &t, unsigned ticks) const {
+        const int step = int(t.portamento(part.portamentoTime) * ticks);
+        return glide < 0 ? std::min(0, glide + step) : std::max(0, glide - step);
+    }
+
     void stepPitch(const Tables &t, unsigned ticks) {
         if (pitchStage == sustaining) {
             pitchPhase.carry = 0;
@@ -739,8 +778,7 @@ private:
             x = std::max(0, x + LFO::mix(lfo[i].nowPitch, part.controls.lfo[i].pitch, lfo[i].value, 0x1770));
         x = std::max(0, x + part.pitch);
         if (glide) {
-            const int step = int(t.portamento(part.portamentoTime) * ticks);
-            glide = glide < 0 ? std::min(0, glide + step) : std::max(0, glide - step);
+            glide = slide(t, ticks);
             x += glide;
         }
         pitchFinal = x;

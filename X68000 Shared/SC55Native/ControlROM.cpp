@@ -93,6 +93,23 @@ bool ControlROM::resolve(unsigned instrument, unsigned key, VoicePlan &out) cons
     return true;
 }
 
+// A missing variation plays the tone of the next lower multiple of eight, and
+// then the capital tone. Sound effects and the MT-32 banks have no substitute,
+// and neither has any tone of the mkII.
+unsigned ControlROM::melodicBank(unsigned bank, unsigned program) const {
+    if (data.empty() || bank > 127 || program > 127) return none;
+    const auto defined = [&](unsigned b) { return word(data.data() + 0x30000 + b * 256 + program * 2) != 0xffff; };
+    if (defined(bank)) return bank;
+    if (program >= 120 || bank >= 64 || kind == Model::mk2) return none;
+    if (defined(bank & 0x38)) return bank & 0x38;
+    return defined(0) ? 0 : none;
+}
+unsigned ControlROM::drumSet(unsigned kit) const {
+    if (data.empty() || kit > 127) return none;
+    if (data[0x38000 + kit] != 0xff) return kit;
+    return kit < 64 && kind != Model::mk2 && data[0x38000 + (kit & 0x38)] != 0xff ? kit & 0x38 : none;
+}
+
 bool ControlROM::melodic(unsigned bank, unsigned program, unsigned key, VoicePlan &out) const {
     if (data.empty() || bank > 127 || program > 127) return false;
     // The three highest keys play extra sounds of the instrument, if present.
@@ -102,7 +119,6 @@ bool ControlROM::melodic(unsigned bank, unsigned program, unsigned key, VoicePla
         const auto extra = &base.common[0x14 + 2 * (key - 125)];
         return resolve(word(extra), base.common[0x1a + key - 125], out);
     }
-    // Direct GS lookup. Do not substitute a capital tone for a missing variation.
     const size_t offset = 0x30000 + bank * 256 + program * 2;
     return resolve(word(data.data() + offset), key, out);
 }

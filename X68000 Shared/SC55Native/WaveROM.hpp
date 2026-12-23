@@ -68,9 +68,10 @@ public:
         return true;
     }
 
-    bool start(const Sample &s, ChipVoice &voice) const {
+    bool start(const Sample &s, ChipVoice &voice, bool skipAttack = false) const {
         uint32_t first, loop, last;
         if (!locate(s, first, loop, last)) return false;
+        if (skipAttack) first = std::min(first + s.attackSkip, loop);
         voice.start(deltas.data(), first, loop, last, s.loop == Loop::alternating);
         return true;
     }

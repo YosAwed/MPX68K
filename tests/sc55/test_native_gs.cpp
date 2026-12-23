@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -145,6 +146,80 @@ static void performanceTest() {
     reset();
     send({0xb9, 99, 0x1a, 98, 38, 6, 0});
     assert(Audio(9, 38).l == 0);
+}
+
+// Choosing sounds, compared with the behaviour of the v1.21 and mkII firmware.
+static void selectionTest(bool mk2) {
+    const auto play = [](const Bytes &setup, uint8_t channel = 0, uint8_t note = 60) {
+        reset();
+        send({uint8_t(0xb0 + channel), 91, 0});
+        if (!setup.empty()) send(setup);
+        return Audio(channel, note);
+    };
+    const auto join = [](std::initializer_list<Bytes> parts) {
+        Bytes all;
+        for (const auto &p : parts) all.insert(all.end(), p.begin(), p.end());
+        return all;
+    };
+    const Audio piano = play({}), organ = play({0xc0, 16});
+    const Audio variation = play({0xb0, 0, 8, 0xc0, 16});
+    assert(!(organ == variation));
+    // A missing variation: mk1 finds a substitute, the mkII stays silent.
+    const Audio third = play({0xb0, 0, 3, 0xc0, 16}), ninth = play({0xb0, 0, 9, 0xc0, 16});
+    assert(mk2 ? third.l == 0 && ninth.l == 0 : third == organ && ninth == variation);
+    assert(play({0xb0, 0, 9, 0xc0, 122}).l == 0); // No substitute for sound effects
+    // The bank waits for a program.
+    assert(play({0xc0, 16, 0xb0, 0, 8}) == organ);
+    assert(play(dt1(0x11, 0, {8, 16})) == variation);
+    assert(play(join({{0xc0, 16}, dt1(0x11, 1, {40})})) == organ);
+
+    // Drums are noise, which shows a shift of half a sample. Compare the power.
+    const auto close = [](const Audio &x, const Audio &y) { return std::abs(x.l / y.l - 1) < 0.05; };
+    const Audio standard = play({}, 9, 38), room = play({0xc9, 16}, 9, 38);
+    assert(!close(standard, room));
+    assert(close(play({0xc9, 17}, 9, 38), mk2 ? standard : room));
+    assert(close(play({0xb9, 0, 8, 0xc9, 16}, 9, 38), mk2 ? room : standard));
+    // A program change brings back the sounds of the set.
+    const Bytes quiet = dt1(0x02, 38, {20}, 0x41);
+    assert(!close(play(quiet, 9, 38), standard));
+    assert(close(play(join({quiet, {0xc9, 0}}), 9, 38), standard));
+    // Both parts of a map share its set. A part that leaves it plays the piano.
+    assert(close(play(join({dt1(0x11, 0x15, {1}), {0xc0, 16}}), 9, 38), room));
+    assert(play(join({{0xc0, 16}, dt1(0x11, 0x15, {0})})) == piano);
+
+    const Audio left = play({0xb0, 10, 0});
+    assert(left.l > 0 && left.r < left.l * 0.001); // CC10 cannot select random
+    assert(play(dt1(0x11, 0x32, {0})) == play(dt1(0x11, 0x32, {14})));
+    // A new bend range waits for the next bend.
+    assert(play({0xe0, 127, 127, 0xb0, 101, 0, 100, 0, 6, 12}) == play({0xe0, 127, 127}));
+    // System Reset has no effect, and GM System On is a reset.
+    assert(play({0xc0, 16, 0xff}) == organ);
+    assert(!(play({0xc0, 16, 0xf0, 0x7e, 0x7f, 9, 1, 0xf7}).l < piano.l * 0.5));
+    const Bytes edit{0xb9, 99, 0x1a, 98, 38, 6, 0}, gm{0xf0, 0x7e, 0x7f, 9, 1, 0xf7};
+    assert((play(join({gm, edit}), 9, 38).l == 0) == !mk2);
+    X68Native_Reset();
+    send(edit); // NRPNs are off after power-on
+    assert(Audio(9, 38).l > 0);
+}
+
+// A mono part that glides from a held key keeps the envelope and skips the
+// attack; without a glide the note starts again.
+static void monoTest() {
+    const auto level = [](bool glide) {
+        reset();
+        send({0xc0, 0, 0xb0, 91, 0, 126, 1, 5, 32, 65, uint8_t(glide ? 127 : 0), 0x90, 60, 100});
+        std::vector<float> left(32000), right(left.size());
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        send({0x90, 67, 100});
+        double power = 0;
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        for (size_t i = 6000; i < 16000; ++i) power += left[i] * left[i];
+        return power;
+    };
+    const double again = level(false), legato = level(true);
+    std::printf("Mono legato %.1f dB below a new note\n", 10 * std::log10(again / legato));
+    // The v1.21 reference gives about 12 dB.
+    assert(again > 5 * legato && legato > 0);
 }
 
 static void allocationTest(unsigned polyphony) {
@@ -314,6 +389,8 @@ int main(int argc, char **argv) {
     performanceTest();
     // mkII firmware fills the 512 KiB control ROM; mk1 dumps repeat 256 KiB.
     const bool mk2 = rom.size() == 0x80000 && !std::equal(rom.begin(), rom.begin() + 0x40000, rom.begin() + 0x40000);
+    selectionTest(mk2);
+    monoTest();
     allocationTest(mk2 ? 28 : 24);
     X68Native_Unload();
 }
