@@ -19,6 +19,7 @@ struct Timing {
     float keyOn = 16.5f, keyOnPartial = 7;      // From there to the key-on
     float mute = 3;                    // From a decision to a cut-off
     float mono = 113, legato = 497;    // Extra delay of a note that replaces a key of a mono part
+    float reset = 1548;                // Setting up all parts
     float voice = 25.4f, round = 22;   // Updating a voice, and all other work
     float latency = 5;                 // From the timer to the first voice
     float command = 12, pair = 6;      // From reading the ramps to new commands
@@ -26,7 +27,7 @@ struct Timing {
     Timing() = default;
     Timing(double rate, double processor) {
         tick *= float(rate / 32000);
-        for (float *x : {&byte, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &mono, &legato, &voice, &round,
+        for (float *x : {&byte, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &mono, &legato, &reset, &voice, &round,
                          &latency, &command, &pair})
             *x *= float(rate * processor / 32000);
     }
@@ -151,17 +152,9 @@ struct Synth {
         return randomState >> 16;
     }
 
-    // NRPNs are ignored from power-on until a GM or GS reset.
-    void reset(bool message = false) {
-        gs = {};
-        maps = {};
-        kits = {};
-        generalMIDI = false;
-        masterShift = tuning = 0;
-        masterPan = 64;
-        masterVolume = 127;
+    // Power-on
+    void reset() {
         voices = {};
-        channels = {};
         randomState = 1;
         effects.reset(control);
         output = {};
@@ -172,6 +165,26 @@ struct Synth {
         resampler.reset();
         held = {};
         reverbSend = chorusSend = 0;
+        sequence = front = uint64_t(1) << 32;
+        initialize(false);
+    }
+    // A GM or GS reset stops all notes, while the effects ring on.
+    void resetMessage() {
+        for (auto &v : voices) if (v.used) kill(v);
+        effects.restore(control);
+        initialize(true);
+        busy += timing.reset;
+    }
+    // NRPNs are ignored from power-on until a reset message.
+    void initialize(bool message) {
+        gs = {};
+        maps = {};
+        kits = {};
+        generalMIDI = false;
+        masterShift = tuning = 0;
+        masterPan = 64;
+        masterVolume = 127;
+        channels = {};
         for (unsigned i = 0; i < channels.size(); ++i) {
             // GS part order: 10, 1 through 9, 11 through 16.
             const unsigned part = priority(i);
@@ -193,7 +206,6 @@ struct Synth {
         unsigned total = 0;
         for (auto n : reserve) total += n;
         if (total > polyphony) reserve.fill(0);
-        sequence = front = uint64_t(1) << 32;
         status = 0;
         pending = false;
     }
@@ -630,7 +642,7 @@ struct Synth {
     void applyGS() {
         // GM System On
         if (gs.used == 4 && gs.data[0] == 0x7e && gs.data[1] == 0x7f && gs.data[2] == 9 && gs.data[3] == 1) {
-            reset(true);
+            resetMessage();
             if (control.model() == Model::mk2) {
                 // GM mode of the mkII: no bank select and no NRPN
                 generalMIDI = true;
@@ -653,7 +665,7 @@ struct Synth {
         }
         if (gs.data[4] != 0x40) return;
         if (page == 0 && start == 0x7f && count == 1) {
-            if (values[0] == 0) reset(true);
+            if (values[0] == 0) resetMessage();
             return;
         }
         if (page == 0) {

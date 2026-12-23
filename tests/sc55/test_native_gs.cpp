@@ -26,16 +26,17 @@ static Bytes dt1(uint8_t page, uint8_t offset, Bytes data, uint8_t area = 0x40) 
     return packet;
 }
 
-// Start from identical chip state too, so that renders can be compared exactly.
-static void reset() {
-    X68Native_Reset();
-    send({0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7});
-}
-
 // Let the emulated processor finish the preceding messages.
 static void settle() {
     float left[4096], right[4096];
     assert(X68Native_Render(left, right, 4096));
+}
+
+// Start from identical chip state too, so that renders can be compared exactly.
+static void reset() {
+    X68Native_Reset();
+    send({0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7});
+    settle(); // The reset itself takes about 50 ms.
 }
 
 struct Audio {
@@ -222,6 +223,28 @@ static void monoTest() {
     assert(again > 5 * legato && legato > 0);
 }
 
+// A reset stops the notes, but the reverb of the last ones rings on.
+static void resetTailTest() {
+    const auto tail = [](uint8_t depth, const Bytes &message) {
+        reset();
+        send({0xc0, 48, 0xb0, 91, depth, 0x90, 60, 127});
+        std::vector<float> left(32000), right(left.size());
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        send(message);
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        double power = 0;
+        for (size_t i = 6400; i < 16000; ++i) power += left[i] * left[i];
+        return power / 9600;
+    };
+    for (const Bytes &message : {Bytes{0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7},
+                                 Bytes{0xf0, 0x7e, 0x7f, 9, 1, 0xf7}}) {
+        const double wet = tail(127, message), dry = tail(0, message);
+        std::printf("Reset tail %.1f dBFS, without reverb %.1f\n",
+                    10 * std::log10(wet + 1e-14), 10 * std::log10(dry + 1e-14));
+        assert(wet > 1e-6 && wet > 1000 * dry);
+    }
+}
+
 static void allocationTest(unsigned polyphony) {
     // Isolate the first part following overload. Different keys of about the
     // same level add up in power, which counts the remaining notes.
@@ -391,6 +414,7 @@ int main(int argc, char **argv) {
     const bool mk2 = rom.size() == 0x80000 && !std::equal(rom.begin(), rom.begin() + 0x40000, rom.begin() + 0x40000);
     selectionTest(mk2);
     monoTest();
+    resetTailTest();
     allocationTest(mk2 ? 28 : 24);
     X68Native_Unload();
 }

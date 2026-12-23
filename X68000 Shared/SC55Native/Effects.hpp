@@ -176,6 +176,13 @@ public:
         chorusFilter = rom.effectFilter(params[9]);
     }
 
+    // Go back to the power-on settings, but let the sound in the memory ring on.
+    void restore(const ControlROM &rom) {
+        std::array<uint8_t, 16> initial;
+        for (unsigned i = 0; i < 16; ++i) initial[i] = rom.patch(0x2a + i);
+        write(rom, 0, initial.data(), initial.size());
+    }
+
     void write(const ControlROM &rom, unsigned start, const uint8_t *bytes, size_t count) {
         if (start >= 16 || count > 16 - start) return;
         const auto old = params;
