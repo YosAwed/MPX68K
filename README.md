@@ -428,7 +428,7 @@ MPX68K uses a multi-layered architecture that bridges modern Swift UI frameworks
 - **CRT/** / **Superimpose/**: CRT display pipeline and background video
 - **MonitorView.swift**: Machine Monitor window (macOS)
 - **px68k/**: Complete X68000 hardware emulation in C/C++
-- **c68k/**: Independent M68000 CPU emulator (static library)
+- **c68k/**: C68K CPU emulator project (reference core, not linked into the app)
 
 For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -531,7 +531,7 @@ MPX68K/
 ├── X68000 macOS/           # macOS-specific code
 │   ├── AppDelegate.swift   # Menu integration
 │   └── GameViewController.swift # Main view controller
-├── c68k/                   # M68000 CPU emulator (static lib)
+├── c68k/                   # C68K reference core (not linked into the app)
 │   └── c68k.xcodeproj      # Independent build system
 ├── tests/                  # Host-side unit tests (core, keyboard, SC-55)
 ├── tools/                  # Self-booting test disks and the DMG release script

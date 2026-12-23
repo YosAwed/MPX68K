@@ -33,11 +33,10 @@ make -C tests/core musashi
 ```
 
 ### Dependencies
-The project has a critical dependency on the c68k CPU emulator that must be built first:
+The macOS app compiles its MC68000 core (Musashi) directly, so it has no library to build first.
+C68K is kept only as a reference core for the host tests, which compile its sources themselves:
 ```bash
-# Build C68K static library (required dependency)
-# The macOS app links against libc68k_mac_DEBUG.a / libc68k_mac.a,
-# which are produced by the "c68k mac" scheme (the plain "c68k" scheme is legacy)
+# Optional: build the C68K static library (the app does not link it)
 xcodebuild -project c68k/c68k.xcodeproj -scheme "c68k mac" -configuration Debug
 ```
 
@@ -47,7 +46,7 @@ xcodebuild -project c68k/c68k.xcodeproj -scheme "c68k mac" -configuration Debug
 The project keeps a shared core separated from the platform presentation layer (a layout inherited from the former iOS/macOS dual-target era):
 - **X68000 Shared/**: Business logic and emulation core
 - **X68000 macOS/**: macOS-specific UI, menu integration, and window management
-- **c68k/**: Independent M68000 CPU emulator built as static library
+- **c68k/**: Xcode project for the C68K CPU emulator, a reference core the app does not link
 
 ### Core Components
 - **GameScene.swift**: Main SpriteKit-based emulation viewport and input handling
@@ -56,7 +55,7 @@ The project keeps a shared core separated from the platform presentation layer (
 - **X68JoyCard.swift**: Virtual joycard with cross-platform input support
 - **px68k/**: Complete X68000 hardware emulation written in C/C++
   - `x68k/`: Hardware components (FDC, SCSI, ADPCM, graphics, CRTC)
-  - `m68000/`: M68000 CPU wrapper using C68K static library
+  - `m68000/`: MC68000 core: Musashi (`musashi/`, `musashi_adapter.c`); C68K (`c68k/`) for comparison in host tests
   - `fmgen/`: FM sound synthesis engine (C++)
   - `x11/`: Platform abstraction and main emulation loop
 
@@ -65,7 +64,7 @@ The project keeps a shared core separated from the platform presentation layer (
 - **C**: Core emulation engine (CPU, hardware peripherals, timing)
 - **C++**: FM sound synthesis (fmgen), some emulation components
 - **Bridging**: Platform-specific bridging headers expose C APIs to Swift
-- **Static Linking**: C68K CPU emulator built as separate static library
+- **CPU core**: Musashi compiled into the app target; edit `m68k_in.c` and regenerate `m68kops.c` (see `musashi/MPX68K.md`)
 
 ### Key Frameworks
 - **SpriteKit**: Hardware-accelerated rendering and scene management
@@ -110,9 +109,8 @@ When diagnosing unexpected SwiftUI re-renders, start with the software keyboard 
 - Memory management across Swift-C boundary requires careful attention
 
 ### Build Dependencies
-- **Critical**: C68K static library must be built before main project
-- The main project fails to build without libc68k.a dependency
-- Clean builds require rebuilding both c68k and main project
+- The app target builds on its own; the C68K static library is not needed
+- CPU changes need both `make -C tests/core` (C68K) and `make -C tests/core musashi` (the app's core)
 
 ### File System Architecture
 - **ROM Loading**: Multi-path search strategy for CGROM.DAT/IPLROM.DAT
