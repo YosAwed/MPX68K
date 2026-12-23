@@ -434,6 +434,13 @@ For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARC
 
 ## Recent Updates
 
+### Version 5.0
+- **New CPU Core**: The MC68000 is now emulated by [Musashi](https://github.com/kstenerud/Musashi) instead of C68K. Address errors now raise their exception, and instruction timing matches the SingleStepTests/680x0 vectors in far more cases. If software behaves differently from before, compare it with 4.10 (build 960), the last release with C68K
+- **New Internal SC-55**: MPX68K's own sound engine replaces Nuked SC-55. It reads the instruments from your ROMs without running the firmware, and also supports SC-155 and SC-55mkII ROM sets
+- **SC-55 Firmware 1.00 and 2.00 No Longer Supported**: The internal SC-55 needs an SC-55 v1.21, SC-155 or SC-55mkII ROM set and shows a message for any other
+- **RS-232C TCP Server**: Accepts connections from this Mac only by default. **Allow external connections this time** opens it to other machines until the server stops
+- **Third-Party Notices**: The license texts and notices of the bundled components are now included in the app
+
 ### Version 4.10
 - **Unified `XEIJROM.DAT` Support**: Automatically loads a 1MB XEiJ unified ROM image (`$F00000-$FFFFFF`) when placed alongside `IPLROM.DAT` (or standalone in the ROM folder), mapping CGROM, `$FC0000-$FDFFFF` extended ROM, and IPLROM, with automatic `$FC0000-$FC1FFF` `SCSIINROM` masking for SASI motherboard compatibility
 - **SASI Multi-HDD (HD0–HD14)**: Mount, save, and eject independent `.hdf` images across SASI slots HD0–HD14 via **HDD → SASI Drives**, with per-slot persistence and duplicate-mount protection
