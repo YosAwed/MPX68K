@@ -36,7 +36,7 @@ struct Layer {
 struct VoicePlan {
     uint16_t instrument;
     std::array<uint8_t, 32> common;
-    std::array<Layer, 2> layers;
+    std::array<Layer, 2> layers; // Without a sample until one is selected
     uint8_t mask;
     uint8_t key;
 };
@@ -65,10 +65,40 @@ public:
         const unsigned base = kind == Model::mk2 ? 0 : 16;
         return data[base + (chorus ? 48 + index * 7 : index * 6) + field] & 127;
     }
+    // Velocity offset of each drum in instruments that share one program.
+    unsigned drumVelocity(unsigned key) const { return data.empty() ? 0 : data[0x3d168 + (key & 127)]; }
+    // Reverb register image of a character, and the pre-filter coefficients.
+    unsigned effectWord(unsigned character, unsigned index) const {
+        if (data.empty() || character >= 8 || index >= 26) return 0;
+        const unsigned at = wordAt((kind == Model::mk2 ? 0x68 : 0x78) + 2 * character) + 2 * index;
+        return at + 1 < data.size() ? wordAt(at) : 0;
+    }
+    unsigned effectFilter(unsigned index) const {
+        return data.empty() ? 0x3f : wordAt((kind == Model::mk2 ? 0x78 : 0x88) + 2 * (index & 7));
+    }
+    // Curves over the key. The first group belongs to the amplitude, the
+    // second to the filter and the third to the pitch envelope.
+    unsigned keyCurve(unsigned kind, unsigned curve, unsigned key) const {
+        static constexpr unsigned at[] = {0xdc72, 0xdc92, 0xdcb2, 0, 0xdcf2, 0xdd12, 0xdd42, 0xdd62};
+        return data.empty() ? 128 : data[curveStart(at[kind], curve) + key];
+    }
+    unsigned cutoffKey(unsigned curve, unsigned key) const {
+        return data.empty() ? 0x4000 : wordAt(curveStart(0xdcd2, curve) + 2 * key);
+    }
+    unsigned pitchCurve(unsigned curve, unsigned key) const {
+        return data.empty() ? 0x8000 : wordAt(curveStart(0xdd32, curve & 7) + 2 * key);
+    }
     bool melodic(unsigned bank, unsigned program, unsigned key, VoicePlan &out) const;
+    // The multisample is chosen by the key after transposition and tracking.
+    bool select(Layer &layer, unsigned key) const;
     bool percussion(unsigned kit, unsigned note, VoicePlan &out, Drum &drum) const;
 
 private:
+    unsigned curveStart(unsigned table, unsigned curve) const {
+        const unsigned at = 0x30000 + table + (kind == Model::mk2 ? 0x10a : 0) + 2 * (curve & 15);
+        return 0x30000 + wordAt(at);
+    }
+    unsigned wordAt(unsigned at) const { return unsigned(data[at]) << 8 | data[at + 1]; }
     std::vector<uint8_t> data;
     Model kind = Model::mk1;
     bool resolve(unsigned instrument, unsigned key, VoicePlan &out) const;

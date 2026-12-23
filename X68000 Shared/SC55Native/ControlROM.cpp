@@ -19,31 +19,6 @@ const uint8_t *record(const uint8_t *rom, unsigned index) {
     return rom + (1 + index / perPage) * 0x10000 + Start + (index % perPage) * Stride;
 }
 
-bool readLayer(const uint8_t *rom, const uint8_t *params, unsigned key, Layer &out) {
-    const auto toneIndex = word(params + 2);
-    const auto tone = record<0xbd00, 0xdec0, 60>(rom, toneIndex);
-    if (!tone) return false;
-
-    // Layout assumption: 12-byte name, 16 inclusive upper keys, 16 BE references.
-    // Coarse tuning shifts the split selection as well as playback pitch.
-    key = std::max(0, std::min(127, int(key) + params[10] - 64));
-    unsigned split = 0;
-    while (split < 16 && key > tone[12 + split]) ++split;
-    if (split == 16) return false;
-    const auto index = word(tone + 28 + 2 * split);
-    const auto s = record<0xdec0, 0x10000, 16>(rom, index);
-    if (!s || s[10] > 2 || s[11] > 127 || s[0] > 127) return false;
-
-    out.tone = toneIndex;
-    out.sampleIndex = index;
-    out.sample = {
-        (uint32_t(s[1]) << 16) | word(s + 2), word(s + 4), word(s + 6),
-        word(s + 8), static_cast<Loop>(s[10]), s[11], s[0], word(s + 12), word(s + 14)
-    };
-    std::copy_n(params, out.parameters.size(), out.parameters.begin());
-    return true;
-}
-
 // mk1 decodes its three chips at wave banks 0, 2 and 4. mkII has a double-size
 // chip at banks 0 and 1, followed by the other at bank 2.
 bool usesMk2Banks(const uint8_t *rom) {
@@ -71,8 +46,29 @@ bool ControlROM::load(const uint8_t *bytes, size_t size) {
     VoicePlan plan;
     // Structural sanity check, not firmware identification.
     if (!candidate.melodic(0, 0, 60, plan)) return false;
+    for (unsigned i = 0; i < 2; ++i)
+        if (plan.mask & (1u << i) && !candidate.select(plan.layers[i], 60)) return false;
     data.swap(candidate.data);
     kind = candidate.kind;
+    return true;
+}
+
+bool ControlROM::select(Layer &layer, unsigned key) const {
+    const auto tone = record<0xbd00, 0xdec0, 60>(data.data(), layer.tone);
+    if (data.empty() || !tone) return false;
+
+    // Layout: 12-byte name, 16 inclusive upper keys, 16 big-endian references.
+    unsigned split = 0;
+    while (split < 16 && key > tone[12 + split]) ++split;
+    if (split == 16) return false;
+    const auto index = word(tone + 28 + 2 * split);
+    const auto s = record<0xdec0, 0x10000, 16>(data.data(), index);
+    if (!s || s[10] > 2 || s[11] > 127 || s[0] > 127) return false;
+    layer.sampleIndex = index;
+    layer.sample = {
+        (uint32_t(s[1]) << 16) | word(s + 2), word(s + 4), word(s + 6),
+        word(s + 8), static_cast<Loop>(s[10]), s[11], s[0], word(s + 12), word(s + 14)
+    };
     return true;
 }
 
@@ -86,16 +82,26 @@ bool ControlROM::resolve(unsigned instrument, unsigned key, VoicePlan &out) cons
     plan.mask = p[18];
     std::copy_n(p, plan.common.size(), plan.common.begin());
     for (unsigned i = 0; i < 2; ++i) {
-        if ((plan.mask & (1u << i)) &&
-            !readLayer(data.data(), p + 32 + 92 * i, key, plan.layers[i]))
-            return false;
+        const auto params = p + 32 + 92 * i;
+        auto &layer = plan.layers[i];
+        std::copy_n(params, layer.parameters.size(), layer.parameters.begin());
+        layer.tone = word(params + 2);
+        if (!record<0xbd00, 0xdec0, 60>(data.data(), layer.tone)) plan.mask &= ~(1u << i);
     }
+    if (!plan.mask) return false;
     out = plan;
     return true;
 }
 
 bool ControlROM::melodic(unsigned bank, unsigned program, unsigned key, VoicePlan &out) const {
     if (data.empty() || bank > 127 || program > 127) return false;
+    // The three highest keys play extra sounds of the instrument, if present.
+    if (key >= 125) {
+        VoicePlan base;
+        if (!melodic(bank, program, 60, base)) return false;
+        const auto extra = &base.common[0x14 + 2 * (key - 125)];
+        return resolve(word(extra), base.common[0x1a + key - 125], out);
+    }
     // Direct GS lookup. Do not substitute a capital tone for a missing variation.
     const size_t offset = 0x30000 + bank * 256 + program * 2;
     return resolve(word(data.data() + offset), key, out);

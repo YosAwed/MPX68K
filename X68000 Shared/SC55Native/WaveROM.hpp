@@ -1,6 +1,7 @@
 #pragma once
-#include "SamplePlayer.hpp"
-#include <algorithm>
+
+#include "Chip.hpp"
+#include "ControlROM.hpp"
 
 namespace x68sc {
 
@@ -8,12 +9,9 @@ namespace x68sc {
 // https://github.com/Kitrinx/SC55_Soundfont/blob/main/main.c#L405-L447
 // NewRisingSun is credited for the address mapping. See ../../SC55Native.md
 // for the inverse address permutation and data-bit weights.
-// Decode to floating point at load time to preserve all mantissa/exponent bits.
 class WaveROM {
     static constexpr size_t chipSize = 1u << 20;
-    // Prefix sums allow overlapping instruments to have independent origins.
-    // Double retains the exact binary fractions even across an entire chip.
-    std::vector<double> pcm;
+    std::vector<int32_t> deltas; // Expanded DPCM steps of all three chips
     Model model = Model::mk1;
 
     static size_t physical(size_t logical) {
@@ -38,8 +36,7 @@ public:
 
         const uint8_t *chips[] = {a, b, c};
         model = kind;
-        pcm.resize(3 * chipSize);
-        double sum[3]{};
+        deltas.resize(3 * chipSize);
         for (size_t base = 0; base < chipSize; base += 32) {
             const auto scaleAddress = physical(base / 32);
             for (size_t i = 0; i < 32; ++i) {
@@ -50,31 +47,32 @@ public:
                     const unsigned exponent = (scales >> (i < 16 ? 0 : 4)) & 15;
                     const int mantissa = static_cast<int>(bus[raw[source]]);
                     const int value = mantissa < 128 ? mantissa : mantissa - 256;
-                    // Accumulate source deltas before resampling. Integrating
-                    // output frames instead changes gain with note pitch.
-                    sum[chip] += value * (1 << exponent) / 131072.0;
-                    pcm[chip * chipSize + base + i] = sum[chip];
+                    deltas[chip * chipSize + base + i] = value * (1 << exponent);
                 }
             }
         }
         return true;
     }
 
-    bool play(const Sample &s, SamplePlayer &player) const {
+    // Positions of the first, loop and last sample. The attack skip only
+    // applies to a partial that is restarted while it sounds.
+    bool locate(const Sample &s, uint32_t &first, uint32_t &loop, uint32_t &last) const {
         const unsigned bank = (s.address >> 20) & 7;
         if (model == Model::mk1 && (bank & 1)) return false;
         const unsigned chip = model == Model::mk1 ? bank / 2 : bank;
-        if (chip > 2) return false;
         const size_t offset = s.address & (chipSize - 1);
-        // A full-span alternating loop uses both endpoints (including
-        // frame zero). Its loop distance equals the last frame index.
-        const bool fullSpan = s.loop == Loop::alternating && s.loopLength == s.length;
-        const size_t frames = size_t(s.length) + (s.loop == Loop::once || fullSpan);
-        if (!frames || frames > chipSize - offset) return false;
-        const size_t index = chipSize * chip + offset;
-        if (index >= pcm.size()) return false;
-        return player.start(pcm.data(), pcm.size(), index, frames, s.loop,
-                            size_t(s.loopLength) + 1, 0, offset ? pcm[index-1] : 0);
+        if (chip > 2 || offset + s.length >= chipSize || s.loopLength > s.length) return false;
+        first = uint32_t(chip * chipSize + offset);
+        last = first + s.length;
+        loop = last - s.loopLength;
+        return true;
+    }
+
+    bool start(const Sample &s, ChipVoice &voice) const {
+        uint32_t first, loop, last;
+        if (!locate(s, first, loop, last)) return false;
+        voice.start(deltas.data(), first, loop, last, s.loop == Loop::alternating);
+        return true;
     }
 };
 } // namespace x68sc

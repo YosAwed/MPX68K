@@ -1,312 +1,512 @@
 #include "../SC55/SC55Bridge.h"
-#include "WaveROM.hpp"
+#include "Effects.hpp"
 #include "OutputStage.hpp"
 #include "Performance.hpp"
+#include "WaveROM.hpp"
 #include <memory>
 
 namespace {
 using namespace x68sc;
 
+// The control program shares one processor between MIDI, new notes and the
+// voices, which it updates in turn. With many voices a round takes longer than
+// one period of the timer, and every update then covers several periods. The
+// durations are averages, in samples at 32 kHz.
+struct Timing {
+    float tick = 256.4f;               // 8 ms
+    float byte = 8;                    // Receiving one byte
+    float note = 7, partial = 30, filter = 12; // Preparing a note
+    float keyOn = 16.5f, keyOnPartial = 7;      // From there to the key-on
+    float mute = 3;                    // From a decision to a cut-off
+    float voice = 25.4f, round = 22;   // Updating a voice, and all other work
+    float latency = 5;                 // From the timer to the first voice
+    float command = 12, pair = 6;      // From reading the ramps to new commands
+
+    Timing() = default;
+    Timing(double rate, double processor) {
+        tick *= float(rate / 32000);
+        for (float *x : {&byte, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &voice, &round,
+                         &latency, &command, &pair})
+            *x *= float(rate * processor / 32000);
+    }
+};
+constexpr double hostRate = 64000;
+
 struct Voice {
-    SamplePlayer player;
-    Glide glide;
-    Parameters original{};
-    uint8_t baseRate = 0, key = 0, velocity = 0;
-    float filterVelocity = 0;
-    Stereo last;
-    uint64_t age = 0;
-    double initial = 0, sustain = 0;
-    float level = 0, ratio = 1, ratioDelta = 0;
-    Envelope amp, cutoff, pitchEnvelope;
-    Filter filter;
-    LFO lfo[2];
-    float vibrato[2]{}, wah[2]{}, tremolo[2]{};
-    unsigned frame = 0;
-    unsigned channel = 0, note = 0;
-    bool keyUp = false, acceptsOff = true;
-    unsigned group = 0, choke = 0;
-    int panOffset = 0, randomPan = 64;
-    Stereo pan, targetPan;
-    float hallSend = 0, chorusSend = 0;
-    unsigned panFrames = 0, sendFrames = 0;
-    float reverb = 1, chorus = 1;
+    ChipVoice chip;
+    Partial control;
+    Sample sample{};
+    unsigned part = 0, note = 0, group = 0, pressureKey = 0;
+    uint16_t instrument = 0;
+    uint8_t layer = 0;
+    unsigned muteIn = 0, startIn = 0;
+    unsigned commandsIn = 0; // New ramp commands are waiting
+    unsigned ticks = 0;      // Periods of the timer since the last update
+    bool used = false;       // Owned by a note
+    bool waiting = false;    // Allocated, but not prepared yet
+    bool finished = false;   // A sample without a loop has ended
+    bool keyUp = false, sostenuto = false, acceptsOff = true, repeated = false;
+    uint64_t age = 0;       // Order of the key-on, or of the release of the slot
 
-    void position(const PanLaw &law, int partPan, int masterPan, bool smooth = false) {
-        targetPan = law.position(masterPan + (partPan == 0 ? randomPan : partPan + panOffset));
-        panFrames = smooth ? 128 : 0;
-        if (!smooth) pan = targetPan;
+    bool silent() const { return waiting || startIn; }
+    bool sounding() const { return used && !silent(); }
+
+    // Start the wave generator with the registers prepared by the control program.
+    void begin(const WaveROM &waves) {
+        chip.running = waves.start(sample, chip);
+        if (!chip.running) { used = false; return; }
+        chip.cutoff.command(uint16_t((control.initialCutoff & 0xff00) | 0xba));
+        chip.cutoff.step(0);
+        chip.cutoff.set(control.initialCutoff >> 1);
+        latch();
+        issue();
     }
-
-    // Smooth changes over 2 ms, starting from the instantaneous mix.
-    void updateMix(float hall, float mod) {
-        if (panFrames) {
-            pan.left += (targetPan.left - pan.left) / panFrames;
-            pan.right += (targetPan.right - pan.right) / panFrames;
-            --panFrames;
+    void latch() {
+        chip.damping = control.damping / 64.f;
+        chip.filterMode = uint8_t(control.filterMode);
+        chip.panLeft = int8_t(control.panLeft) / 128.f;
+        chip.panRight = int8_t(control.panRight) / 128.f;
+        chip.reverb = control.reverb / 128.f;
+        chip.chorus = control.chorus / 128.f;
+        chip.pitch = control.triggered ? control.increment : 0;
+    }
+    void issue() {
+        chip.volume.command(uint16_t(control.gainCommand));
+        chip.envelope.command(uint16_t(control.envelopeCommand));
+        if (!control.bypass) chip.cutoff.command(uint16_t(control.cutoffCommand));
+        commandsIn = 0;
+    }
+    static void freeze(Ramp &ramp, unsigned command, unsigned value) {
+        if (command == Partial::hold) ramp.set(value >> 1);
+        ramp.command(Partial::hold);
+    }
+    template<class Random>
+    void update(const Tables &tables, Random &&next, const Partial *const *partner, unsigned delay) {
+        freeze(chip.volume, control.gainCommand, control.gain);
+        freeze(chip.envelope, control.envelopeCommand, control.envelope);
+        freeze(chip.cutoff, control.cutoffCommand, control.cutoff);
+        control.tick(tables, ticks, next, chip.volume.read(), chip.envelope.read(), chip.cutoff.read(), partner);
+        commandsIn = delay;
+        ticks = 0;
+        if (finished || !control.alive()) {
+            chip.envelope.command(0x00b6); // Let the remainder die away
+            stop();
         }
-        if (sendFrames) {
-            hallSend += (hall - hallSend) / sendFrames;
-            chorusSend += (mod - chorusSend) / sendFrames;
-            --sendFrames;
-        }
     }
-
-    // Recalculate from the original patch, preserving phase, filter memory,
-    // and progress through the current envelope segment during live edits.
-    void refreshTone(const PartEdit &edit, const ModTables &lut) {
-        auto p = original;
-        std::array<uint8_t, 32> common{};
-        common[15] = baseRate;
-        edit.modify(common, p);
-        filter.start(p, key, filterVelocity, lut);
-        Envelope shape;
-        shape.start(p, true, key, velocity, lut);
-        std::copy_n(shape.segments, 5, amp.segments);
-        shape.start(p, false, key, velocity, lut);
-        std::copy_n(shape.segments, 5, cutoff.segments);
-        const unsigned speed = common[15] & 127;
-        lfo[0].step = lut.valid ? lut.rate[speed] / 65535.f : 0.002f * std::exp2(speed / 16.f);
-        const unsigned amount = p[14] & 127;
-        vibrato[0] = (p[14] & 128 ? -1.f : 1.f) * (lut.valid ? lut.pitch[amount] * 0.1f : amount);
-    }
-
-    void release() {
-        amp.release();
-        cutoff.release();
-        pitchEnvelope.release();
-    }
-
-    float render(const ModTables &lut, float wheel, double tuning, float pitch) {
-        if (!frame) for (auto &osc : lfo) osc.tick(lut);
-        const float a = lfo[0].value(frame), b = lfo[1].value(frame);
-        const float envelopeCents = pitchEnvelope.next();
-        if (frame % Filter::interval == 0) {
-            const float cents = pitch + envelopeCents + glide.advance() + a * (vibrato[0] + wheel * 50) + b * vibrato[1];
-            ratioDelta = (std::exp2(cents / 1200.f) - ratio) / Filter::interval;
-        }
-        ratio += ratioDelta;
-        const float raw = player.next(initial * ratio * tuning, sustain * ratio * tuning);
-        const float tone = filter.process(raw, cutoff.next(), a * wah[0] + b * wah[1], frame, lut);
-        const float gain = amp.next();
-        if (amp.held() && gain == 0) player.stop();
-        frame = (frame + 1) % tickFrames;
-        float gate = 1;
-        if (choke) {
-            gate = choke / 128.f;
-            if (!--choke) player.stop();
-        }
-        return gate * tone * level * gain * limit(1 + a * tremolo[0] + b * tremolo[1], 0, 2);
-    }
+    void stop() { used = false; commandsIn = 0; }
 };
 
 struct Channel {
     PartEdit edit;
     Performance performance;
-    float expression = 1;
-    unsigned bank = 0, program = 0;
-    float volume = 1, wheel = 0;
-    bool sustain = false;
-    int pan = 64;
-    float reverb = 0, chorus = 0;
+    PartState state;
+    unsigned bank = 0, program = 0, assign = 1;
+    bool hold = false, sostenuto = false, soft = false, poly = true;
+    bool quietest = false;           // Which note a new one replaces, see steal()
+    std::array<uint8_t, 128> pressure{};
+    std::array<uint8_t, 128> held{}; // Velocity of the keys that are down
+    std::array<uint8_t, 128> stack{};
+    unsigned stacked = 0;            // Mono mode: keys in the order they were pressed
 };
 
 struct Synth {
     GSStream gs;
     std::array<std::array<DrumEdit, 128>, 2> maps{};
-    double tuning = 1;
-    float masterVolume = 1;
-    int masterShift = 0, masterPan = 0;
-    ModTables lut;
+    int tuning = 0, masterShift = 0, masterPan = 64;
+    unsigned masterVolume = 127;
+    Tables tables;
     ControlROM control;
     WaveROM waves;
-    StereoEffects effects;
+    Kernel kernel;
+    Effects effects;
     OutputStage output;
-    // Fixed transport/synthesis latency from the dry v1.21 A/B fixture.
-    // Delay both channels together, independently of the host buffer size.
-    std::array<Stereo, 176> latency{};
-    unsigned latencyIndex = 0;
-    PanLaw panLaw;
     uint32_t randomState = 1;
     // mk1 plays 24 partials and mkII 28. Slots past the limit stay idle.
     std::array<Voice, 28> voices{};
     size_t polyphony = 24;
     std::array<Channel, 16> channels{};
     std::array<unsigned, 16> reserve{};
-    uint64_t sequence = 0;
-    Stereo fade;
+    uint64_t sequence = 0, front = 0; // Free slots: the lowest age is used first
     unsigned status = 0, first = 0;
     bool pending = false;
+    unsigned clock = 0, frame = 0;
+    float busy = 0;            // Until the processor takes up its next task
+    size_t turn = 0;           // Next voice to update
+    std::array<uint8_t, 8192> queue{};
+    size_t queueRead = 0, queueReceived = 0, queueWrite = 0;
+    Timing timing;
+    Resampler resampler;
+    float tickIn = 0;
+    Stereo held;
+    float reverbSend = 0, chorusSend = 0;
+
+    unsigned random() {
+        randomState = 1664525u * randomState + 1013904223u;
+        return randomState >> 16;
+    }
 
     void reset() {
         gs = {};
         maps = {};
-        masterShift = masterPan = 0;
-        tuning = masterVolume = 1;
+        masterShift = tuning = 0;
+        masterPan = 64;
+        masterVolume = 127;
         voices = {};
         channels = {};
         randomState = 1;
         effects.reset(control);
         output = {};
-        latency = {};
-        latencyIndex = 0;
+        clock = frame = 0;
+        busy = 0;
+        turn = 0;
+        tickIn = timing.tick;
+        resampler.reset();
+        held = {};
+        reverbSend = chorusSend = 0;
         for (unsigned i = 0; i < channels.size(); ++i) {
             // GS part order: 10, 1 through 9, 11 through 16.
             const unsigned part = priority(i);
+            auto &c = channels[i];
             reserve[part] = control.patch(0x18 + part);
             const unsigned base = 0x48 + 112 * part;
-            channels[i].edit.rx = i;
-            channels[i].edit.rhythm = i == 9;
-            channels[i].volume = control.patch(base + 8) / 127.f;
-            channels[i].pan = control.patch(base + 9);
-            channels[i].chorus = control.patch(base + 14) / 127.f;
-            channels[i].reverb = control.patch(base + 15) / 127.f;
+            c.edit.rx = i;
+            c.edit.rhythm = i == 9;
+            c.assign = i != 9;
+            c.state.volume = control.patch(base + 8);
+            c.state.pan = control.patch(base + 9);
+            c.state.chorus = control.patch(base + 14);
+            c.state.reverb = control.patch(base + 15);
+            for (unsigned s = 0; s < ControllerMatrix::sources; ++s)
+                for (unsigned f = 0; f < ControllerMatrix::fields; ++f)
+                    c.performance.matrix.amount[s][f] = control.patch(base + 0x28 + 12 * s + f + (f > 2));
         }
         unsigned total = 0;
         for (auto n : reserve) total += n;
         if (total > polyphony) reserve.fill(0);
-        fade = {};
-        sequence = status = 0;
+        sequence = front = uint64_t(1) << 32;
+        status = 0;
         pending = false;
     }
 
-    // Plan both partials before overwriting a slot. A note must never steal
-    // its own first layer or consume a different part's reserved minimum.
-    bool allocate(unsigned ch, const std::array<Voice, 2> &incoming, unsigned count) {
-        if (!count) return false;
-        std::array<unsigned, 16> used{};
-        for (const auto &v : voices) if (v.player.active()) ++used[v.channel];
-        size_t slots[2] = {polyphony, polyphony};
-        for (unsigned layer = 0; layer < count; ++layer) {
-            size_t &slot = slots[layer];
-            for (size_t i = 0; i < polyphony; ++i) {
-                if (layer && i == slots[0]) continue;
-                const Voice &v = voices[i];
-                if (!v.player.active()) { slot = i; break; }
-                if (used[v.channel] <= reserve[priority(v.channel)]) continue;
-                if (slot == polyphony || priority(v.channel) > priority(voices[slot].channel) ||
-                    (v.channel == voices[slot].channel && v.age < voices[slot].age)) slot = i;
-            }
-            // All other parts are protected. Reuse the oldest slot of our own part.
-            if (slot == polyphony) {
-                for (size_t i = 0; i < polyphony; ++i) {
-                    if ((layer && i == slots[0]) || voices[i].channel != ch) continue;
-                    if (slot == polyphony || voices[i].age < voices[slot].age) slot = i;
-                }
-            }
-            if (slot == polyphony) return false;
-            if (voices[slot].player.active()) --used[voices[slot].channel];
-        }
-        for (unsigned i = 0; i < count; ++i) {
-            auto &slot = voices[slots[i]];
-            if (slot.player.active()) {
-                // Smooth the discontinuity without running an extra oscillator.
-                fade.left += slot.last.left;
-                fade.right += slot.last.right;
-            }
-            slot = incoming[i];
-            slot.age = ++sequence;
-        }
-        return true;
+    // Voice allocation
+
+    void kill(Voice &v, bool reuse = false) {
+        // A partial that has not started yet leaves the old sound fading.
+        if (!v.silent()) v.muteIn = unsigned(timing.mute);
+        v.startIn = 0;
+        v.waiting = false;
+        v.stop();
+        v.age = reuse ? --front : ++sequence;
+    }
+    void killNote(uint64_t age) {
+        for (auto &v : voices) if (v.used && v.age == age) kill(v, true);
     }
 
-    bool trigger(unsigned ch, unsigned note, unsigned velocity) {
+    // Take voices from the parts that exceed their reserve, starting with the
+    // lowest rank, or else from the part itself. False if that is not enough;
+    // the new note is dropped then.
+    bool makeRoom(unsigned ch, unsigned count) {
+        std::array<int, 16> used{};
+        int missing = int(count);
+        for (size_t i = 0; i < polyphony; ++i) {
+            if (voices[i].used) ++used[priority(voices[i].part)];
+            else --missing;
+        }
+        const bool oldest = channels[ch].edit.rhythm;
+        const auto take = [&](unsigned rank) {
+            do {
+                const int n = steal(rank, oldest);
+                if (!n) break;
+                missing -= n;
+                used[rank] -= n;
+            } while (missing > 0 && used[rank] > int(reserve[rank]));
+        };
+        for (unsigned rank = 16; missing > 0 && rank--;)
+            if (used[rank] > int(reserve[rank])) take(rank);
+        const unsigned own = priority(ch);
+        if (missing > 0 && missing <= used[own]) take(own);
+        return missing <= 0;
+    }
+
+    // The oldest note of the part, or the quietest for some instruments. That
+    // rule prefers released notes and keeps the lowest key as long as it can.
+    int steal(unsigned rank, bool oldest) {
+        const Voice *best = nullptr;
+        unsigned lowest = 128, bestClass = 0, bestLevel = 0;
+        for (const auto &v : voices)
+            if (v.used && priority(v.part) == rank) lowest = std::min(lowest, v.note);
+        for (const auto &v : voices) {
+            if (!v.used || priority(v.part) != rank) continue;
+            const auto &part = channels[v.part];
+            if (oldest || part.edit.rhythm || !part.quietest) {
+                if (!best || v.age < best->age) best = &v;
+                continue;
+            }
+            // A note that waits for its preparation counts as silent, and one
+            // that is about to start cannot be taken.
+            const unsigned kind = v.note == lowest ? 2 : v.keyUp ? 0 : 1;
+            const unsigned level = v.waiting ? 0 : v.startIn ? 255 : std::min(254u, v.control.envelope >> 8);
+            if (level == 255) continue;
+            if (!best || kind < bestClass ||
+                (kind == bestClass && (level < bestLevel || (level == bestLevel && v.age < best->age)))) {
+                best = &v;
+                bestClass = kind;
+                bestLevel = level;
+            }
+        }
+        if (!best) return 0;
+        const uint64_t age = best->age;
+        int count = 0;
+        for (auto &v : voices) if (v.used && v.age == age) { kill(v); ++count; }
+        return count;
+    }
+
+    Voice *freeSlot() {
+        Voice *best = nullptr;
+        for (size_t i = 0; i < polyphony; ++i)
+            if (!voices[i].used && (!best || voices[i].age < best->age)) best = &voices[i];
+        return best;
+    }
+
+    // Notes
+
+    static int transpose(int key, int amount) { return clamp(key + amount, 0, 127); }
+
+    // Velocity of a layer: a window that fades in or out between two values.
+    unsigned layerVelocity(const Parameters &p, unsigned velocity, unsigned &offset) const {
+        unsigned low = p[65], high = p[67];
+        const bool swapped = high < low;
+        if (swapped) std::swap(low, high);
+        if (velocity < low || velocity > high) return 0;
+        const unsigned width = high - low;
+        int x = int(std::min(255u, width ? ((velocity - low) << 8) / width : 255u) >> 1);
+        if (swapped) x = int(p[65]) - x;
+        const int c = int(control.velocity(p[64] & 15, unsigned(x) & 127));
+        const int base = int((p[66] + offset) & 255);
+        offset = unsigned(base);
+        const int range = int(p[68]) - base;
+        const int part = (std::abs(range) * c + 0x7f) * 2 >> 8;
+        return unsigned(std::max(1, base + (range < 0 ? -part : part)));
+    }
+
+    struct Pitch {
+        int key, fraction; // The fraction counts 1/1000 semitones.
+        int value() const { return key * 1000 + fraction; }
+    };
+
+    // Key follow scales the distance to the center, but not a transposition.
+    Pitch trackedPitch(int note, int shifted, unsigned follow, int scale) const {
+        const int amount = int(follow) - 64, distance = note - 60;
+        const auto track = [&](int x) { // Integer part and 16-bit fraction
+            return 2ull * unsigned(std::abs(x)) * tables.tracking(unsigned(std::abs(amount)));
+        };
+        const auto keys = track(distance);
+        const unsigned rest = keys & 0xffff;
+        Pitch p{int(keys >> 16), int(rest * 999 / 65000)};
+        if (rest >= 65000) p = {p.key + 1, 0};
+        if ((amount < 0) != (distance < 0)) {
+            if (rest >= 65000) p.key = -p.key;
+            else p = {-p.key - 1, 1000 - p.fraction};
+        }
+        p.key = clamp(p.key + 60 + shifted - note, 0, 127);
+        if (scale && follow) {
+            const auto cents = track(scale);
+            const unsigned part = cents & 0xffff;
+            const int y = int(cents >> 16) * 10 + (part >= 65000 ? 10 : int(part / 6500));
+            p.fraction += (amount < 0) != (scale < 0) ? -y : y;
+            if (p.fraction < 0) p = {p.key - 1, p.fraction + 1000};
+            else if (p.fraction >= 1000) p = {p.key + 1, p.fraction - 1000};
+        }
+        return p;
+    }
+
+    PartState partState(const Channel &part, unsigned key) const {
+        PartState s = part.state;
+        for (unsigned i = 0; i < 8; ++i) s.tone[i] = part.edit.tone[i];
+        s.masterVolume = masterVolume;
+        s.masterPan = masterPan;
+        s.pitch = tuning + part.performance.tuning();
+        s.portamentoTime = part.performance.time;
+        s.controls = part.performance.matrix.sum(part.pressure[key]);
+        return s;
+    }
+
+    bool trigger(unsigned ch, unsigned note, unsigned velocity, bool retrigger = false) {
         VoicePlan plan{};
         Channel &part = channels[ch];
         const auto &edit = part.edit;
+        auto &perf = part.performance;
         if (note < edit.low || note > edit.high) return false;
-        velocity = limit(velocity * edit.velocityDepth / 64.f + 2 * (int(edit.velocityOffset) - 64), 1, 127);
-        const int key = int(note) + edit.shift + masterShift;
-        float level = 1;
+        if (!retrigger)
+            velocity = unsigned(clamp(int(velocity * edit.velocityDepth / 64) + 2 * (int(edit.velocityOffset) - 64), 1, 127));
+        const int shift = edit.shift + int(perf.coarse) - 64;
+        // The curves of a tone follow the plain key, and the pitch the shifted one.
+        int curveKey = int(note), center = int(note);
+        int shifted = transpose(transpose(int(note), shift), masterShift);
+        int source = -1;
         Drum drum{};
+        const bool extra = !edit.rhythm && note >= 125;
         if (edit.rhythm) {
             if (!control.percussion(part.program, note, plan, drum)) return false;
-            maps[edit.rhythm-1][note].apply(drum, plan.key);
+            const auto &change = maps[edit.rhythm - 1][note];
+            change.apply(drum, plan.key);
             if (!(drum.flags & 16)) return false;
-            if (drum.group) {
+            curveKey = clamp(int(plan.key) + change.pitch, 0, 127);
+            center = shifted = transpose(curveKey, shift);
+            if (drum.group)
                 for (auto &v : voices)
-                    if (v.channel == ch && v.group == drum.group && !v.choke) v.choke = 128;
-            }
-            level *= drum.level / 127.0f;
-        } else if (!control.melodic(part.bank, part.program, key, plan)) {
-            return false;
+                    if (v.used && v.part == ch && v.group == drum.group) kill(v);
+        } else {
+            if (!control.melodic(part.bank, part.program, note, plan)) return false;
+            if (!extra) part.quietest = plan.common[13] & 1;
+            if (extra) curveKey = center = shifted = plan.key;
+            else if (perf.source >= 0) source = perf.source;
+            else if (perf.portamento) source = perf.previous;
         }
-        randomState = 1664525u * randomState + 1013904223u;
-        const int randomPan = randomState >> 25;
-        std::array<Voice, 2> incoming{};
-        unsigned count = 0;
-        const int drumPitch = edit.rhythm ? maps[edit.rhythm-1][note].pitch : 0;
+
+        // Prepare both partials before anything is stolen.
+        struct Layered { const Layer *layer; unsigned level, filter; Pitch pitch; int source; } next[2];
+        unsigned count = 0, offset = 0;
+        if (edit.rhythm && part.program == 127) offset = control.drumVelocity(note);
         for (unsigned i = 0; i < 2; ++i) {
             if (!(plan.mask & (1u << i))) continue;
-            const Sample &s = plan.layers[i].sample;
-            auto p = plan.layers[i].parameters;
-            auto common = plan.common;
-            edit.modify(common, p);
-            Voice v{};
-            if (!waves.play(s, v.player)) continue;
-            v.player.smoothBypass = (p[39] & 3) == 3;
-            // 32 kHz source, 64 kHz host. Pitch units provisionally 0.1 cent.
-            // Key follow affects playback pitch, never the multisample split.
-            const double trackedKey = 60 + (int(plan.key) - 60) * lut.pitchTracking(p[13]);
-            auto step = [&](int pitch) {
-                const double keys = trackedKey - int(s.key) + drumPitch + (p[10] - 64);
-                const double fine = (p[11] - 64) * 0.01 + (pitch - 1024) / 1000.0;
-                return 0.5 * std::exp2((keys + fine + edit.tuning[plan.key % 12] * 0.01) / 12.0);
+            auto &layer = plan.layers[i];
+            const auto &p = layer.parameters;
+            const unsigned level = layerVelocity(p, velocity, offset);
+            if (!level) continue;
+            const auto pitchOf = [&](int from, int to) {
+                return trackedPitch(from, transpose(to, int(p[10]) - 64), p[13],
+                                    edit.tuning[unsigned(curveKey) % 12]);
             };
-            v.initial = step(s.initialPitch);
-            // Preserve sample tuning across the loop. Treat the second field as relative (v1.21 C4).
-            v.sustain = step(int(s.initialPitch) + int(s.sustainPitch) - 1024);
-            if (!edit.rhythm) v.glide.start(part.performance, note, lut);
-            v.pitchEnvelope.startPitch(p, plan.key, velocity, lut);
-            v.ratio = std::exp2((part.performance.cents + v.glide.cents + v.pitchEnvelope.value) / 1200.f);
-            v.channel = ch;
-            v.note = note;
-            v.randomPan = randomPan;
-            v.panOffset = (p[9] & 127) - 64;
-            if (edit.rhythm) {
-                v.group = drum.group;
-                v.acceptsOff = drum.flags & 1;
-                v.panOffset += drum.pan ? (drum.pan & 127) - 64 : randomPan - 64;
-                v.reverb = (drum.reverb & 127) / 127.f;
-                v.chorus = (drum.chorus & 127) / 127.f;
+            const Pitch pitch = pitchOf(center, shifted);
+            int from = -1;
+            if (source >= 0) {
+                const int s = transpose(transpose(source, shift), masterShift);
+                from = pitchOf(source, s).key;
             }
-            v.position(panLaw, part.pan, masterPan);
-            v.hallSend = part.reverb;
-            v.chorusSend = part.chorus;
-            // Approximate the stronger attenuation of quiet low-pass layers.
-            // High-pass noise layers retain their original gain.
-            const float partialGain = lut.gain(p[69]);
-            v.level = level * lut.gain(s.level) * lut.gain(plan.common[12]) *
-                      partialGain * ((p[39] & 3) ? 1.f : partialGain) *
-                      lut.gain(control.velocity(p[64], velocity));
-            v.amp.start(p, true, plan.key, velocity, lut);
-            v.cutoff.start(p, false, plan.key, velocity, lut);
-            v.original = plan.layers[i].parameters;
-            v.baseRate = plan.common[15];
-            v.key = plan.key;
-            v.velocity = velocity;
-            v.filterVelocity = control.velocity(p[36], velocity) / 127.f;
-            v.filter.start(p, plan.key, v.filterVelocity, lut);
-            v.lfo[0].start(common.data() + 14, lut, note + ch * 128);
-            v.lfo[1].start(p.data() + 4, lut, note + i * 128 + 2048);
-            for (unsigned j = 0; j < 2; ++j) {
-                auto depth = [](unsigned x) { return (x & 128) ? -1.f : 1.f; };
-                const unsigned pitch = p[14+j] & 127, tvf = p[42+j] & 127;
-                v.vibrato[j] = depth(p[14+j]) * (lut.valid ? lut.pitch[pitch] * 0.1f : pitch);
-                v.wah[j] = depth(p[42+j]) * (lut.valid ? lut.filter[tvf] / 256.f : tvf / 8.f);
-                v.tremolo[j] = depth(p[72+j]) * (p[72+j] & 127) / 127.f;
-            }
-            incoming[count++] = v;
+            const int split = std::max(pitch.key, from) + 64 - int(p[1]);
+            if (!control.select(layer, unsigned(clamp(split, 0, 127)))) continue;
+            uint32_t a, b, c;
+            if (!waves.locate(layer.sample, a, b, c)) continue;
+            const unsigned soft = part.soft ? velocity * 0x5b / 0x7f : velocity;
+            next[count++] = {&layer, level, control.velocity(p[36] & 15, soft & 127), pitch, from};
         }
-        if (!allocate(ch, incoming, count)) return false;
-        part.performance.previous = note;
-        part.performance.source = -1;
+        if (!count) return false;
+
+        // Repeating a key replaces the note in single mode, and leaves at most
+        // one older copy in limited mode.
+        if (part.assign < 2) {
+            uint64_t stop = 0;
+            for (auto &v : voices) {
+                if (!v.used || v.part != ch || v.note != note || v.sostenuto) continue;
+                if (!part.assign || v.repeated) stop = stop ? std::min(stop, v.age) : v.age;
+                v.repeated = true;
+            }
+            if (stop) killNote(stop);
+        }
+        if (!makeRoom(ch, count)) return false;
+
+        const uint64_t age = ++sequence;
+        const Partial *older[2]{};
+        for (unsigned i = 0; i < count; ++i) {
+            const Layer &layer = *next[i].layer;
+            Voice &v = *freeSlot();
+            const uint8_t index = uint8_t(next[i].layer - plan.layers.data());
+            const Partial *partner[2] = {older[0], nullptr};
+            for (const auto &x : voices) {
+                // Some tones keep the LFO of the notes that already sound.
+                if (!x.sounding() || x.part != ch || x.instrument != plan.instrument) continue;
+                if (!partner[0] && (plan.common[14] & 16)) partner[0] = &x.control;
+                if (!partner[1] && x.layer == index && (layer.parameters[4] & 16)) partner[1] = &x.control;
+            }
+            Partial c;
+            c.p = layer.parameters;
+            c.common = plan.common;
+            c.key = unsigned(curveKey);
+            c.noteVelocity = velocity;
+            c.levelVelocity = next[i].level;
+            c.filterVelocity = next[i].filter;
+            c.trackedKey = unsigned(next[i].pitch.key);
+            c.pitch = next[i].pitch.value();
+            c.source = next[i].source;
+            const Sample &s = layer.sample;
+            c.root = int(s.key) * 1000 - (int(s.initialPitch) - 1024);
+            c.loopRoot = c.root - (int(s.sustainPitch) - 1024);
+            c.sampleLevel = s.level;
+            c.part = partState(part, note);
+            if (edit.rhythm) c.drum = {true, drum.level, drum.reverb, drum.chorus, drum.pan};
+            c.start(tables, control, [this] { return random(); }, partner);
+
+            // The previous sound of the slot fades until the new one starts.
+            if (v.silent() || !v.muteIn) v.muteIn = v.chip.running ? unsigned(timing.mute) : 0;
+            v.control = c;
+            v.sample = s;
+            v.part = ch;
+            v.note = note;
+            v.group = edit.rhythm ? drum.group : 0;
+            v.instrument = plan.instrument;
+            v.layer = index;
+            v.startIn = 0;
+            v.waiting = v.used = true;
+            v.finished = false;
+            v.commandsIn = v.ticks = 0;
+            v.keyUp = v.sostenuto = v.repeated = false;
+            v.acceptsOff = !edit.rhythm || (drum.flags & 1);
+            v.age = age;
+            if (!older[0]) older[0] = &v.control;
+        }
+        perf.previous = int(note);
+        perf.source = -1;
         return true;
+    }
+
+    void noteOn(unsigned ch, unsigned note, unsigned velocity) {
+        auto &part = channels[ch];
+        if (!part.poly && !part.edit.rhythm) {
+            allOff(ch);
+            drop(part, note);
+            part.stack[part.stacked++] = uint8_t(note);
+            part.held[note] = uint8_t(velocity);
+        }
+        trigger(ch, note, velocity);
+    }
+    static void drop(Channel &part, unsigned note) {
+        const auto end = part.stack.begin() + part.stacked;
+        part.stacked = unsigned(std::remove(part.stack.begin(), end, uint8_t(note)) - part.stack.begin());
+    }
+    void noteOff(unsigned ch, unsigned note) {
+        auto &part = channels[ch];
+        const bool top = part.stacked && part.stack[part.stacked - 1] == note;
+        drop(part, note);
+        if (!part.poly && top && part.stacked) {
+            // Mono mode returns to the key that is still down.
+            const unsigned back = part.stack[part.stacked - 1];
+            allOff(ch);
+            trigger(ch, back, part.held[back]);
+            return;
+        }
+        // Of two notes on the same key, the older one ends first.
+        const auto ends = [&](const Voice &v) {
+            return v.used && v.part == ch && v.note == note && v.acceptsOff && !v.keyUp;
+        };
+        uint64_t oldest = UINT64_MAX;
+        for (const auto &v : voices) if (ends(v)) oldest = std::min(oldest, v.age);
+        for (auto &v : voices) if (ends(v) && v.age == oldest) v.keyUp = true;
+        updateHeld(ch);
+    }
+    void allOff(unsigned ch) {
+        for (auto &v : voices) if (v.used && v.part == ch) kill(v);
+    }
+    void updateHeld(unsigned ch) {
+        for (auto &v : voices)
+            if (v.used && v.part == ch && v.keyUp && !v.sostenuto && !channels[ch].hold)
+                v.control.released = true;
     }
 
     void controlChange(unsigned ch, unsigned number, unsigned value) {
         auto &part = channels[ch];
         auto &perf = part.performance;
-        const auto oldTone = part.edit.tone;
+        auto &matrix = perf.matrix;
         switch (number) {
             case 5: if (part.edit.receivePortamento) perf.time = value; break;
             case 65: if (part.edit.receivePortamento) perf.portamento = value >= 64; break;
@@ -321,35 +521,43 @@ struct Synth {
                                    part.edit.rhythm ? maps[part.edit.rhythm-1].data() : nullptr);
                 break;
             case 121:
-                perf.bend = 0;
-                perf.update();
+                matrix.value = {};
+                part.pressure = {};
                 perf.msb = perf.lsb = 127;
                 perf.portamento = false;
                 perf.source = perf.previous = -1;
-                part.expression = 1;
-                part.wheel = 0;
-                part.sustain = false;
+                part.state.expression = 127;
+                part.hold = part.sostenuto = part.soft = false;
+                for (auto &v : voices) if (v.part == ch) v.sostenuto = false;
                 break;
             case 0: part.bank = value; break;
-            case 1: part.wheel = value / 127.f; break;
-            case 7: part.volume = value / 127.f; break;
-            case 10: part.pan = value; break;
-            case 11: part.expression = value / 127.f; break;
-            case 64: part.sustain = value >= 64; break;
-            case 91: part.reverb = value / 127.f; break;
-            case 93: part.chorus = value / 127.f; break;
+            case 1: matrix.value[ControllerMatrix::modulation] = int(value); break;
+            case 7: part.state.volume = value; break;
+            case 10: part.state.pan = int(value); break;
+            case 11: part.state.expression = value; break;
+            case 64: part.hold = value >= 64; break;
+            case 66:
+                if (part.sostenuto == (value >= 64)) break;
+                part.sostenuto = value >= 64;
+                // Only holds the keys that are down when the pedal is pressed.
+                for (auto &v : voices)
+                    if (v.used && v.part == ch) v.sostenuto = part.sostenuto && !v.keyUp;
+                break;
+            case 67: part.soft = value >= 64; break;
+            case 91: part.state.reverb = value; break;
+            case 93: part.state.chorus = value; break;
+            case 120: allOff(ch); break;
+            case 123: case 124: case 125: case 126: case 127:
+                part.stacked = 0;
+                for (auto &v : voices) if (v.part == ch) v.keyUp = true;
+                if (number >= 126) part.poly = number == 127;
+                break;
         }
-        for (auto &v : voices) {
-            if (v.channel != ch) continue;
-            if (oldTone != part.edit.tone && v.player.active()) v.refreshTone(part.edit, lut);
-            if (number == 10) v.position(panLaw, part.pan, masterPan, true);
-            if (number == 91 || number == 93) v.sendFrames = 128;
-            if (number == 121 || (number == 65 && part.edit.receivePortamento && !perf.portamento))
-                v.glide = {};
-            if (number == 120) v.player.stop();
-            if (number == 123) v.keyUp = true;
-            if (v.keyUp && !part.sustain) v.release();
-        }
+        if (number == part.edit.controller[0]) matrix.value[ControllerMatrix::first] = int(value);
+        if (number == part.edit.controller[1]) matrix.value[ControllerMatrix::second] = int(value);
+        if (number == 121 || (number == 65 && part.edit.receivePortamento && !perf.portamento))
+            for (auto &v : voices) if (v.part == ch) v.control.glide = 0;
+        updateHeld(ch);
     }
 
     // Address map: Roland GS model 42H, patch common and patch part.
@@ -357,7 +565,7 @@ struct Synth {
         if (!gs.complete()) return;
         const unsigned page = gs.data[5], start = gs.data[6];
         const auto *values = gs.data.data() + 7;
-        const unsigned count = gs.used - 8;
+        const unsigned count = unsigned(gs.used) - 8;
         if (gs.data[4] == 0x41) {
             const unsigned map = page >> 4, field = page & 15;
             if (map > 1 || field < 1 || field > 8) return;
@@ -386,16 +594,12 @@ struct Synth {
             }
             if (!start) {
                 if (tune < 24 || tune > 2024) return;
-                tuning = std::exp2((int(tune) - 1024) / 12000.0);
+                tuning = int(tune) - 1024;
             }
             for (unsigned i = 0; i < count; ++i) {
-                if (start+i == 4) masterVolume = values[i] / 127.f;
+                if (start+i == 4) masterVolume = values[i];
                 if (start+i == 5) masterShift = values[i] - 64;
-                if (start+i == 6) {
-                    masterPan = values[i] - 64;
-                    for (auto &v : voices)
-                        v.position(panLaw, channels[v.channel].pan, masterPan, true);
-                }
+                if (start+i == 6) masterPan = values[i];
             }
             return;
         }
@@ -415,17 +619,29 @@ struct Synth {
             effects.write(control, start-0x30, values, count);
             return;
         }
+        if (page >= 0x20 && page <= 0x2f) {
+            const unsigned index = page & 15, ch = index == 0 ? 9 : index <= 9 ? index-1 : index;
+            for (unsigned i = 0; i < count; ++i) {
+                const unsigned s = (start + i) >> 4, f = (start + i) & 15;
+                if (s >= ControllerMatrix::sources || f >= ControllerMatrix::fields) continue;
+                // The map lists channel before key pressure, like the patch.
+                unsigned x = values[i];
+                if (!f) x = std::max(40u, std::min(88u, x));
+                channels[ch].performance.matrix.amount[s][f] = uint8_t(x);
+            }
+            return;
+        }
         if (page < 0x10 || page > 0x1f) return;
         const unsigned index = page & 15;
         const unsigned ch = index == 0 ? 9 : index <= 9 ? index-1 : index;
         auto &part = channels[ch];
         auto &edit = part.edit;
-        const auto oldTone = edit.tone;
         for (unsigned i = 0; i < count; ++i) {
             const unsigned n = start+i, x = values[i];
             if ((n == 2 && x > 16) || (n == 0x15 && x > 2) ||
                 (n == 0x16 && (x < 40 || x > 88)) ||
-                ((n == 3 || n == 5 || n == 6 || n == 8 || n == 9 || n == 10 || n == 16) && x > 1)) return;
+                ((n == 3 || n == 5 || n == 6 || n == 8 || n == 9 || n == 10 || n == 16 || n == 0x13) && x > 1) ||
+                (n == 0x14 && x > 2)) return;
         }
         for (unsigned i = 0; i < count; ++i) {
             const unsigned n = start+i;
@@ -447,7 +663,10 @@ struct Synth {
                     if (!x) controlChange(ch, 120, 0);
                     edit.notes = x;
                     break;
+                case 0x13: controlChange(ch, x ? 127 : 126, 0); break;
+                case 0x14: part.assign = unsigned(x); break;
                 case 0x15: edit.rhythm = x; break;
+                case 0x1f: case 0x20: edit.controller[n - 0x1f] = unsigned(x); break;
                 case 0x16: edit.shift = x - 64; break;
                 case 0x19: controlChange(ch, 7, x); break;
                 case 0x1a: edit.velocityDepth = x; break;
@@ -461,10 +680,6 @@ struct Synth {
                     if (n >= 0x30 && n <= 0x37) edit.tone[n-0x30] = x - 64;
                     if (n >= 0x40 && n <= 0x4b) edit.tuning[n-0x40] = x - 64;
             }
-        }
-        if (edit.tone != oldTone) {
-            for (auto &v : voices)
-                if (v.channel == ch && v.player.active()) v.refreshTone(edit, lut);
         }
     }
 
@@ -494,49 +709,147 @@ struct Synth {
             auto &part = channels[ch];
             if (part.edit.rx != rx) continue;
             if (op == 14 && part.edit.receiveBend) {
-                part.performance.bend = int(first | (byte << 7)) - 8192;
-                part.performance.update();
+                part.performance.matrix.value[ControllerMatrix::bend] = int(first | (byte << 7)) - 8192;
             }
+            if (op == 13) part.performance.matrix.value[ControllerMatrix::channelPressure] = int(byte);
+            if (op == 10) part.pressure[first] = uint8_t(byte);
             if (op == 12 && part.edit.programs) part.program = byte;
             if (op == 11 && part.edit.controllers) controlChange(ch, first, byte);
             if (!part.edit.notes) continue;
-            if (op == 9 && byte) {
-                trigger(ch, first, byte);
-            } else if (op == 8 || op == 9) {
-                for (auto &v : voices)
-                    if (v.channel == ch && v.note == first && v.acceptsOff) {
-                        v.keyUp = true;
-                        if (!part.sustain) v.release();
-                    }
+            if (op == 9 && byte) noteOn(ch, first, byte);
+            else if (op == 8 || op == 9) noteOff(ch, first);
+        }
+    }
+
+    bool send(const uint8_t *bytes, size_t count) {
+        const size_t waiting = (queueWrite + queue.size() - queueRead) % queue.size();
+        if (count > queue.size() - 1 - waiting) return false;
+        for (size_t i = 0; i < count; ++i) {
+            queue[queueWrite] = bytes[i];
+            queueWrite = (queueWrite + 1) % queue.size();
+        }
+        return true;
+    }
+
+    // Find work for the processor: first MIDI, then one voice or pair.
+    void work() {
+        const size_t mask = queue.size() - 1;
+        while (busy <= 0) {
+            if (queueReceived != queueWrite) {
+                queueReceived = (queueReceived + 1) & mask;
+                busy += timing.byte;
+            } else if (queueRead != queueReceived) {
+                receive(queue[queueRead]);
+                queueRead = (queueRead + 1) & mask;
+            } else if (!prepareNote() && !updateVoice()) {
+                busy = 0;
+                return;
             }
         }
     }
 
-    Stereo next() {
-        // Slot recycling changes summation order. Keep guard bits until
-        // after the full mix so rounding at a DAC boundary stays stable.
-        double dryLeft = fade.left, dryRight = fade.right;
-        fade.left = std::fabs(fade.left) < 1e-12f ? 0 : fade.left * 0.94f;
-        fade.right = std::fabs(fade.right) < 1e-12f ? 0 : fade.right * 0.94f;
-        double reverb = 0, chorus = 0;
-        for (auto &v : voices) {
-            if (!v.player.active()) continue;
-            const auto &part = channels[v.channel];
-            v.updateMix(part.reverb, part.chorus);
-            const float sample = v.render(lut, part.wheel, tuning, part.performance.cents) * part.volume * part.expression;
-            v.last = {sample * v.pan.left, sample * v.pan.right};
-            dryLeft += v.last.left;
-            dryRight += v.last.right;
-            reverb += sample * v.reverb * v.hallSend;
-            chorus += sample * v.chorus * v.chorusSend;
+    // Prepare the note that has waited longest. All pending notes have been
+    // allocated by now, so some may have lost their voices to later ones.
+    bool prepareNote() {
+        uint64_t oldest = UINT64_MAX;
+        for (const auto &v : voices) if (v.used && v.waiting) oldest = std::min(oldest, v.age);
+        if (oldest == UINT64_MAX) return false;
+        float work = timing.note, delay = timing.keyOn;
+        for (const auto &v : voices) {
+            if (!v.used || v.age != oldest) continue;
+            const float partial = timing.partial + (v.control.bypass ? 0 : timing.filter);
+            work += partial;
+            delay += partial + timing.keyOnPartial;
         }
-        const Stereo wet = effects.process(chorus, reverb);
-        const Stereo result = latency[latencyIndex];
-        latency[latencyIndex] = output.process({
-            static_cast<float>((dryLeft + wet.left) * masterVolume),
-            static_cast<float>((dryRight + wet.right) * masterVolume)});
-        latencyIndex = (latencyIndex + 1) % latency.size();
-        return result;
+        for (auto &v : voices) {
+            if (!v.used || v.age != oldest) continue;
+            v.waiting = false;
+            v.startIn = unsigned(delay - timing.keyOnPartial);
+        }
+        busy += work;
+        return true;
+    }
+
+    // Update the next voice that is due, together with its partner.
+    bool updateVoice() {
+        for (size_t n = 0; n < polyphony; ++n) {
+            const size_t i = turn;
+            turn = (turn + 1) % polyphony;
+            if (!turn) busy += voices[i].ticks ? timing.round : 0;
+            Voice &v = voices[i];
+            if (!v.sounding() || !v.ticks) continue;
+            Voice *pair[2]{};
+            unsigned count = 0;
+            for (auto &x : voices)
+                if (x.sounding() && x.age == v.age && count < 2) pair[count++] = &x;
+            if (count == 2 && pair[1]->layer < pair[0]->layer) std::swap(pair[0], pair[1]);
+            const auto next = [this] { return random(); };
+            const unsigned delay = unsigned(timing.command + (count - 1) * timing.pair);
+            const PartState state = partState(channels[v.part], v.note);
+            for (unsigned k = 0; k < count; ++k) {
+                // The second partial of a note follows the vibrato of the first.
+                const Partial *partner[2] = {k ? &pair[0]->control : nullptr, nullptr};
+                pair[k]->control.part = state;
+                pair[k]->update(tables, next, partner, delay);
+            }
+            for (unsigned k = 0; k < count; ++k)
+                if (!pair[k]->used) pair[k]->age = ++sequence;
+            busy += timing.voice * count;
+            return true;
+        }
+        return false;
+    }
+
+    // One sample of the sound chip.
+    Stereo sample() {
+        if ((tickIn -= 1) <= 0) {
+            tickIn += timing.tick;
+            for (auto &v : voices) if (v.sounding()) ++v.ticks;
+            effects.tick(control);
+            if (busy <= 0) busy += timing.latency;
+        }
+        if (busy > 0) busy -= 1;
+        if (busy <= 0) work();
+        double left = 0, right = 0, reverb = 0, chorus = 0;
+        for (size_t i = 0; i < polyphony; ++i) {
+            Voice &v = voices[i];
+            if (v.muteIn && !--v.muteIn) v.chip.envelope.command(0x00b6);
+            if (v.startIn && !--v.startIn) { v.muteIn = 0; v.begin(waves); }
+            if (!v.chip.running) continue;
+            if (v.commandsIn && !--v.commandsIn) { v.latch(); v.issue(); }
+            const bool before = v.chip.passed;
+            const auto x = v.chip.next(clock, kernel);
+            if (v.chip.passed && !before && v.sounding()) {
+                if (v.sample.loop == Loop::once) {
+                    v.chip.envelope.command(0x00b6);
+                    v.commandsIn = 0;
+                    v.finished = true;
+                } else {
+                    v.control.enterLoop(tables);
+                    v.chip.pitch = v.control.increment;
+                }
+            }
+            if (!v.used && v.chip.envelope.value < 1) v.chip.running = false;
+            left += x.left;
+            right += x.right;
+            reverb += x.reverb;
+            chorus += x.chorus;
+        }
+        ++clock;
+        // The effects receive the sends one sample later.
+        const Stereo wet = effects.process(chorusSend, reverbSend, clock);
+        chorusSend = float(chorus);
+        reverbSend = float(reverb);
+        return {float(left + wet.left), float(right + wet.right)};
+    }
+
+    // The converter holds each sample of the chip for two frames.
+    Stereo next() {
+        if (!(frame++ & 1)) held = sample();
+        return output.process(held);
+    }
+    Stereo render() {
+        return resampler.active() ? resampler.next([this] { return next(); }) : next();
     }
 };
 
@@ -546,10 +859,10 @@ std::unique_ptr<Synth> synth;
 bool X68Native_Load(const uint8_t *cpu, size_t cpuSize, const uint8_t *control, size_t size, const uint8_t *a,
                     const uint8_t *b, const uint8_t *c, size_t bytes) {
     auto next = std::make_unique<Synth>();
-    next->lut.load(cpu, cpuSize);
-    next->panLaw.load(cpu, cpuSize);
-    if (!next->control.load(control, size) ||
+    if (!next->tables.load(cpu, cpuSize) || !next->control.load(control, size) ||
         !next->waves.load(a, b, c, bytes, next->control.model())) return false;
+    next->timing = Timing(next->tables.rate(), next->tables.latency());
+    next->resampler = Resampler(2 * next->tables.rate() / hostRate);
     next->polyphony = next->control.model() == Model::mk2 ? 28 : 24;
     if (!next->trigger(0, 60, 100)) return false;
     next->reset();
@@ -558,18 +871,21 @@ bool X68Native_Load(const uint8_t *cpu, size_t cpuSize, const uint8_t *control, 
 }
 
 void X68Native_Unload() { synth.reset(); }
-void X68Native_Reset() { if (synth) synth->reset(); }
+void X68Native_Reset() {
+    if (!synth) return;
+    synth->queueRead = synth->queueReceived = synth->queueWrite = 0;
+    synth->reset();
+}
 
 bool X68Native_Send(const uint8_t *bytes, size_t count) {
     if (!synth || !bytes) return false;
-    for (size_t i = 0; i < count; ++i) synth->receive(bytes[i]);
-    return true;
+    return synth->send(bytes, count);
 }
 
 bool X68Native_Render(float *left, float *right, size_t frames) {
     if (!synth || !left || !right) return false;
     for (size_t i = 0; i < frames; ++i) {
-        const auto sample = synth->next();
+        const auto sample = synth->render();
         left[i] = sample.left;
         right[i] = sample.right;
     }

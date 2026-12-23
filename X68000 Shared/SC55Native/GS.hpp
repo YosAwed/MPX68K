@@ -46,24 +46,6 @@ struct PartEdit {
     int shift = 0;
     std::array<int, 8> tone{};
     std::array<int, 12> tuning{};
-
-    static uint8_t adjust(uint8_t x, int delta) {
-        const int n = (x & 127) + delta;
-        return (x & 128) | (n < 0 ? 0 : n > 127 ? 127 : n);
-    }
-
-    // GS Tone Modify 1..8. Apply before looking up rates and envelope times.
-    void modify(std::array<uint8_t, 32> &common, std::array<uint8_t, 92> &p) const {
-        common[15] = adjust(common[15], tone[0]);
-        common[16] = adjust(common[16], tone[7]);
-        p[14] = adjust(p[14], tone[1]);
-        p[37] = adjust(p[37], tone[2]);
-        p[38] = adjust(p[38], tone[3]);
-        for (int base : {50, 78}) {
-            p[base] = adjust(p[base], tone[4]);
-            for (int i = 1; i <= 3; ++i) p[base+i] = adjust(p[base+i], tone[5]);
-            p[base+4] = adjust(p[base+4], tone[6]);
-        }
-    }
+    std::array<unsigned, 2> controller{{16, 17}}; // Assignable CC1 and CC2
 };
 } // namespace x68sc

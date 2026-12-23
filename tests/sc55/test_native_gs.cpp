@@ -25,14 +25,23 @@ static Bytes dt1(uint8_t page, uint8_t offset, Bytes data, uint8_t area = 0x40) 
     return packet;
 }
 
+// Start from identical chip state too, so that renders can be compared exactly.
 static void reset() {
+    X68Native_Reset();
     send({0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7});
+}
+
+// Let the emulated processor finish the preceding messages.
+static void settle() {
+    float left[4096], right[4096];
+    assert(X68Native_Render(left, right, 4096));
 }
 
 struct Audio {
     std::vector<float> left, right;
     double l = 0, r = 0, high = 0;
     explicit Audio(uint8_t channel = 0, uint8_t note = 60) : left(32000), right(32000) {
+        settle();
         send({uint8_t(0x90 + channel), note, 100});
         assert(X68Native_Render(left.data(), right.data(), left.size()));
         for (size_t i = 0; i < left.size(); ++i) {
@@ -42,7 +51,18 @@ struct Audio {
             if (i) high += std::pow(left[i] - left[i-1], 2);
         }
     }
-    bool operator==(const Audio &other) const { return left == other.left && right == other.right; }
+    // Messages take processor time, which can move the start of a voice by a
+    // few samples. Accept a residual 25 dB below the sound at the best offset.
+    bool operator==(const Audio &other) const {
+        double best = INFINITY;
+        for (int lag = -4; lag <= 4; ++lag) {
+            double residual = 0;
+            for (size_t i = 4; i + 4 < left.size(); ++i)
+                residual += std::pow(left[i] - other.left[i + lag], 2) + std::pow(right[i] - other.right[i + lag], 2);
+            best = std::min(best, residual);
+        }
+        return best <= 3e-3 * (other.l + other.r);
+    }
 };
 
 // Measure the strongest fundamental in a band using a Hann window. The
@@ -86,6 +106,9 @@ static void performanceTest() {
     send({0xe0, 0, 64, 0xb0, 101, 0, 100, 1, 6, 96, 38, 0});
     const double fine = measure();
     send({0xb0, 100, 1, 6, 64, 100, 2, 6, 76, 101, 127, 100, 127, 6, 64});
+    // Coarse tuning is a key shift, which only new notes receive.
+    assert(std::abs(measure() - base) < 2);
+    send({0x90, 60, 0, 60, 100});
     const double coarse = measure();
     std::printf("C4 %.2f, +2 %.2f, -2 %.2f, +12 %.2f, +50 cents %.2f, coarse %.2f Hz\n",
                 base, up, down, octave, fine, coarse);
@@ -95,7 +118,7 @@ static void performanceTest() {
         assert(std::abs(sample - base) < 2);
 
     reset();
-    send({0xc0, 79, 0xb0, 91, 0, 5, 68, 65, 127, 84, 48});
+    send({0xc0, 79, 0xb0, 91, 0, 5, 48, 65, 127, 84, 48});
     const Audio slide;
     const auto first = frequency(slide.left, 1600, 4000, 100, 310);
     const auto middle = frequency(slide.left, 9600, 4000, 100, 310);
@@ -125,8 +148,8 @@ static void performanceTest() {
 }
 
 static void allocationTest(unsigned polyphony) {
-    // Isolate the first part following overload. Identical synchronized
-    // partials add linearly, so the amplitude counts the remaining slots.
+    // Isolate the first part following overload. Different keys of about the
+    // same level add up in power, which counts the remaining notes.
     auto remaining = [](unsigned part, unsigned preset, bool custom) {
         reset();
         if (custom) {
@@ -136,15 +159,18 @@ static void allocationTest(unsigned polyphony) {
         }
         const uint8_t cc = 0xb0 + part;
         send({cc, 91, 0, uint8_t(0xc0 + part), 79});
-        for (int i = 0; i < 6; ++i) send({uint8_t(0x90 + part), 60, 70});
+        for (int i = 0; i < 6; ++i) send({uint8_t(0x90 + part), uint8_t(60 + i), 70});
+        settle();
         send({0xb1, 91, 0, 0xc1, uint8_t(preset)});
-        for (int i = 0; i < 20; ++i) send({0x91, 55, 80});
+        for (int i = 0; i < 20; ++i) send({0x91, uint8_t(40 + i), 80});
+        settle();
         send({0xb1, 120, 0});
-        float l[4096], r[4096];
-        assert(X68Native_Render(l, r, 4096));
+        settle();
+        std::vector<float> l(16000), r(l.size());
+        assert(X68Native_Render(l.data(), r.data(), l.size()));
         double sum = 0;
         for (float x : l) sum += x*x;
-        return std::sqrt(sum);
+        return sum;
     };
     const double six = remaining(0, 79, false);
     const double four = remaining(15, 79, false);
@@ -154,21 +180,28 @@ static void allocationTest(unsigned polyphony) {
                 6., 6*four/six, 6*three/six, 6*zero/six);
     // 20 overloading partials leave this many of the 24 or 28 slots.
     const double kept = std::min(6u, polyphony - 20);
-    assert(six > 0 && std::abs(6*four/six - kept) < 0.01);
-    assert(std::abs(6*three/six - 3) < 0.01 && zero == 0);
+    assert(six > 0 && std::abs(6*four/six - kept) < 0.4);
+    assert(std::abs(6*three/six - 3) < 0.4 && zero < 1e-3 * six);
 
-    // One partial too many should evict only the first note on this part.
-    auto chord = [=](unsigned skip) {
+    // One partial too many evicts a single note, which is the oldest for
+    // this instrument.
+    auto sounds = [=](unsigned key) {
         reset();
         send({0xc0, 79, 0xb0, 91, 0});
-        for (unsigned i = skip; i <= polyphony; ++i) send({0x90, uint8_t(48+i), 45});
+        for (unsigned i = 0; i <= polyphony; ++i) send({0x90, uint8_t(48 + i), 45});
+        for (int i = 0; i < 4; ++i) settle();
+        for (unsigned i = 0; i <= polyphony; ++i) if (i != key) send({0x80, uint8_t(48 + i), 0});
+        for (int i = 0; i < 8; ++i) settle();
         std::vector<float> left(4096), right(4096);
         assert(X68Native_Render(left.data(), right.data(), left.size()));
-        return left;
+        double sum = 0;
+        for (float x : left) sum += x*x;
+        return sum > 1e-3;
     };
-    const auto full = chord(0), withoutFirst = chord(1);
-    for (size_t i = 0; i < full.size(); ++i)
-        assert(std::abs(full[i] - withoutFirst[i]) < 1e-6);
+    unsigned count = 0;
+    for (unsigned key = 0; key <= polyphony; ++key) count += sounds(key);
+    std::printf("Chord of %u keys: %u sound\n", polyphony + 1, count);
+    assert(count == polyphony && !sounds(0));
 }
 
 int main(int argc, char **argv) {
@@ -184,6 +217,7 @@ int main(int argc, char **argv) {
     auto cpu = read("rom1", 0x8000), rom = read("rom2", 0x80000);
     auto a = read("waverom1", 0x100000), b = read("waverom2", 0x100000), c = read("waverom3", 0x100000);
     assert(X68Native_Load(cpu.data(), cpu.size(), rom.data(), rom.size(), a.data(), b.data(), c.data(), a.size()));
+    reset();
     const Audio base;
     assert(base.l > 0);
     reset();
@@ -213,9 +247,8 @@ int main(int argc, char **argv) {
     reset();
     send(dt1(0, 4, {64}));
     const Audio half;
-    // Rounding happens after master volume. Bound the RMS error in DAC units.
-    const double error = std::abs(std::sqrt(half.l) - std::sqrt(base.l) * 64 / 127);
-    assert(error / std::sqrt(base.left.size()) < 1.0 / 32768);
+    // The level follows a squared curve. The v1.21 firmware gives 0.2532 here.
+    assert(std::abs(std::sqrt(half.l / base.l) - 0.2532) < 0.002);
     reset();
     send(dt1(0x11, 0x1c, {1}));
     send(dt1(0x11, 0x22, {0}));
