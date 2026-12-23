@@ -1,6 +1,7 @@
 // Checks of the sound chip model that need neither firmware nor samples. The
 // whole engine depends on tables in the CPU ROM; see test_native_gs.cpp.
 #include "../../X68000 Shared/SC55/SC55Bridge.h"
+#include "../../X68000 Shared/SC55Native/ControlROM.hpp"
 #include "../../X68000 Shared/SC55Native/OutputStage.hpp"
 #include <cassert>
 #include <cmath>
@@ -107,6 +108,35 @@ static void testLoops() {
     assert(alternating == b);
 }
 
+// A damaged ROM can ask for an alternating loop without a length. The voice must
+// stay on its last sample instead of running backwards out of the wave memory.
+static void testEmptyLoop() {
+    const std::vector<int32_t> deltas(8, 1);
+    ChipVoice voice;
+    voice.start(deltas.data(), 0, 4, 4, true);
+    for (int i = 0; i < 100; ++i) {
+        voice.advance();
+        assert(voice.position <= 4);
+    }
+}
+
+// The smallest control ROM that loads, with every curve pointer past the end.
+static void testDamagedCurves() {
+    std::vector<uint8_t> rom(0x40000);
+    rom[0x10000 + 18] = 1;                                 // One partial
+    for (int i = 0; i < 16; ++i) rom[0x1bd00 + 12 + i] = 127; // Key splits
+    for (unsigned at = 0x3dc72; at < 0x3dd82; ++at) rom[at] = 0xff;
+    ControlROM control;
+    assert(control.load(rom.data(), rom.size()));
+    for (unsigned key = 0; key < 128; ++key) {
+        for (unsigned kind : {0, 1, 2, 4, 5, 6, 7}) {
+            const unsigned x = control.keyCurve(kind, 0, key);
+            assert(key ? x == 128 : x == 0); // Only the first byte is inside
+        }
+        assert(control.cutoffKey(0, key) == 0x4000 && control.pitchCurve(0, key) == 0x8000);
+    }
+}
+
 static void testVoice() {
     const int32_t deltas[] = {16384, 0, 0, 0};
     const Kernel kernel;
@@ -148,6 +178,8 @@ int main() {
     testKernel();
     testRamp();
     testLoops();
+    testEmptyLoop();
+    testDamagedCurves();
     testVoice();
     testLoad();
 }

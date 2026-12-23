@@ -77,16 +77,20 @@ public:
         return data.empty() ? 0x3f : wordAt((kind == Model::mk2 ? 0x78 : 0x88) + 2 * (index & 7));
     }
     // Curves over the key. The first group belongs to the amplitude, the
-    // second to the filter and the third to the pitch envelope.
+    // second to the filter and the third to the pitch envelope. The pointers come
+    // from the ROM: a curve that leaves a damaged one counts as neutral.
     unsigned keyCurve(unsigned kind, unsigned curve, unsigned key) const {
         static constexpr unsigned at[] = {0xdc72, 0xdc92, 0xdcb2, 0, 0xdcf2, 0xdd12, 0xdd42, 0xdd62};
-        return data.empty() ? 128 : data[curveStart(at[kind], curve) + key];
+        const unsigned i = data.empty() ? 0 : curveStart(at[kind], curve) + key;
+        return i < data.size() ? data[i] : 128;
     }
     unsigned cutoffKey(unsigned curve, unsigned key) const {
-        return data.empty() ? 0x4000 : wordAt(curveStart(0xdcd2, curve) + 2 * key);
+        const unsigned i = data.empty() ? 0 : curveStart(0xdcd2, curve) + 2 * key;
+        return i + 1 < data.size() ? wordAt(i) : 0x4000;
     }
     unsigned pitchCurve(unsigned curve, unsigned key) const {
-        return data.empty() ? 0x8000 : wordAt(curveStart(0xdd32, curve & 7) + 2 * key);
+        const unsigned i = data.empty() ? 0 : curveStart(0xdd32, curve & 7) + 2 * key;
+        return i + 1 < data.size() ? wordAt(i) : 0x8000;
     }
     // The bank or drum set that a selection really plays, or `none`.
     static constexpr unsigned none = 128;

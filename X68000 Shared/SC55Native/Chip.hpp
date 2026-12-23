@@ -104,7 +104,7 @@ struct ChipVoice {
         position = first;
         loop = loopStart;
         end = last;
-        alternating = pingpong;
+        alternating = pingpong && loopStart < last; // An empty loop has no way back
         backwards = passed = false;
         running = true;
         fraction = 0;
