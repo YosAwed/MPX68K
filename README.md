@@ -217,7 +217,7 @@ Physical game controllers (GameController and generic USB HID joysticks) drive j
 ## Internal SC-55 MIDI Sound
 
 Choose **System → MIDI Output → Choose SC-55 ROM Folder…** and select a folder
-containing your own **original SC-55 (mk1)** ROM dumps. Loading the folder enables
+containing your own ROM dumps of an **SC-55 (firmware 1.21), SC-155 or SC-55mkII**. Loading the folder enables
 the internal sound module; **Test SC-55 Sound** plays middle C. No external MIDI
 hardware or virtual MIDI cable is needed. Select **External MIDI** to switch back.
 The folder is remembered using a macOS security-scoped bookmark and restored on
@@ -231,10 +231,10 @@ next launch. If the folder is moved or becomes inaccessible, select it again.
 | `sc55_waverom2.bin` | 1,048,576 bytes |
 | `sc55_waverom3.bin` | 1,048,576 bytes |
 
-Use a matching MCU, program, and wave ROM set. The upstream core supports SC-55
-firmware 1.00, 1.21 and 2.00; this integration currently exposes only the mk1 model,
-not SC-55mkII, SC-55ST or other Sound Canvas models. File size and empty-data checks
-catch common mistakes; they do not certify firmware authenticity or compatibility.
+These names are for the SC-55. Known dumps of all three models are also recognized
+by their contents, so files may keep their original names; put the three SC-55 wave
+ROMs in the same folder for the SC-155. Use a matching set. Other firmware versions,
+such as 1.00 and 2.00, and other Sound Canvas models are not supported.
 ROMs are not supplied, downloaded, or copied into the app by MPX68K.
 
 The existing **MIDI Output Delay…** also applies to the internal module. Adjust it
@@ -251,8 +251,8 @@ A system reset also reboots the internal SC-55.
 The sound module uses a separate audio engine; the app's existing FM/ADPCM audio
 recording tap does not currently include its output.
 
-The implementation uses [Nuked SC-55](https://github.com/nukeykt/Nuked-SC55),
-GPL-2.0-or-later. See `ATTRIBUTION.md` and `X68000 Shared/SC55/README.md`.
+The sound module is MPX68K's own implementation. See `SC55Native.md` (Japanese) for
+its design and known differences, and `ATTRIBUTION.md` for acknowledgements.
 
 ## Machine Monitor
 
@@ -413,7 +413,7 @@ MPX68K uses a multi-layered architecture that bridges modern Swift UI frameworks
 ### Language Stack
 - **Swift**: UI layer (AppKit menus, SpriteKit, SwiftUI panels), device management, file system, logging infrastructure
 - **C**: Core emulation engine (CPU, hardware, memory management)
-- **C++**: Sound generation (fmgen), the internal SC-55 (Nuked SC-55), emulation components
+- **C++**: Sound generation (fmgen), the internal SC-55, emulation components
 - **Bridging headers** expose the C APIs to Swift
 
 ### Key Components
@@ -424,7 +424,7 @@ MPX68K uses a multi-layered architecture that bridges modern Swift UI frameworks
 - **JoyController.swift**: GameController and generic USB HID joystick integration
 - **X68JoyCard.swift**: Virtual joycard implementation
 - **SCCManager.swift**: Serial (RS-232C) backend selection
-- **MIDIController.swift** / **SC55/**: External MIDI and the internal SC-55 module
+- **MIDIController.swift** / **SC55/** / **SC55Native/**: External MIDI and the internal SC-55 module
 - **CRT/** / **Superimpose/**: CRT display pipeline and background video
 - **MonitorView.swift**: Machine Monitor window (macOS)
 - **px68k/**: Complete X68000 hardware emulation in C/C++
