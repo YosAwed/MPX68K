@@ -343,26 +343,26 @@ another SpriteKit frame. External MIDI retains the existing frame-flushed delay 
 Changing destinations clears delayed messages and parser state. The fallback frame
 timer also flushes external delayed events.
 
-`SC55Synthesizer` owns a single Nuked SC-55 instance on a serial worker queue. It
-reads bounded ROM files under security-scoped folder access, then passes their
-contents through `SC55Bridge.h`. The core performs no host filesystem access.
-The headless adapter retains MCU/timer/PCM emulation, wave-ROM unscrambling and
-LCD interrupt timing while replacing SDL, MIDI device input and the standalone
-main loop. It currently selects only the original SC-55 model.
+`SC55Synthesizer` owns a single instance of the engine in `SC55Native/` on a serial
+worker queue. It reads bounded ROM files under security-scoped folder access, then
+passes their contents through `SC55Bridge.h`. The engine performs no host filesystem
+access. It models the sound chip per sample and the control program per 8 ms tick,
+reading instruments and conversion tables from the ROMs as data; it does not execute
+the firmware. SC-55 v1.21, SC-155 and SC-55mkII sets are supported and other firmware
+is refused. See `SC55Native.md` for the design, measurements and known differences.
 
-Audio is rendered at the upstream mk1 rate of 64 kHz into three reusable 512-frame
+Audio is rendered at 64 kHz into three reusable 512-frame
 buffers (24 ms total, formerly 48 ms). The audio worker checks MIDI deadlines every
 8 ms of generated audio; it preserves byte order under UART backpressure and delay
 changes. Arrival deadlines are captured before dispatch, so queue contention does
 not extend the requested delay. The emulation core still supplies MIDI in frame batches.
 AVAudioPlayerNode/AVAudioEngine performs hardware-rate conversion. Generation tokens
-invalidate completions after stop/reset/reconfiguration. Firmware is advanced silently
-for four emulated seconds (validated with SC-55 v1.21) before playback. MIDI queues and per-render
-instruction work are bounded; failures stop the internal module and surface an alert.
+invalidate completions after stop/reset/reconfiguration. MIDI queues are bounded;
+failures stop the internal module and surface an alert.
 The existing FM/ADPCM AudioQueue and recording tap are independent of this engine.
 
-Run `make -C tests/sc55` for synthetic-firmware sanitizer checks (no proprietary ROMs).
-Actual boot, GS SysEx behavior, musical timing and audible fidelity require user ROMs.
+Run `make -C tests/sc55` for sanitizer checks of the chip model (no proprietary ROMs).
+GS SysEx behavior, voice allocation and timing are checked when `ROM_DIR` names a ROM set.
 
 Non-sandboxed development builds can store an ordinary folder bookmark if creation
 of a security-scoped bookmark is unavailable. The saved bookmark kind determines

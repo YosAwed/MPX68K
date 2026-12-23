@@ -35,21 +35,41 @@ struct SC55HostChecks {
     }
 
     /// Optional: each folder holds one real set under its original file names.
+    static func wait(_ what: String, until done: () -> Bool) {
+        let deadline = Date().addingTimeInterval(15)
+        while !done() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(done(), "\(what) timed out")
+    }
+
+    static func checkLifecycle(_ roms: [Data], _ path: String) {
+        let synth = SC55Synthesizer.shared
+        var done = false
+        synth.onFailure = { message in fatalError(message) }
+        synth.start(roms: roms) { error in
+            precondition(error == nil, "\(path): \(String(describing: error))")
+            synth.send([0x90, 60, 1])
+            synth.send([0x80, 60, 0], delayMs: 300)
+            synth.setPaused(true)
+            synth.setPaused(false)
+            synth.reset()
+            synth.stop()
+            // A new start after pending callbacks must remain independent of the old generation.
+            synth.start(roms: roms) { error in
+                precondition(error == nil, "\(path): \(String(describing: error))")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    synth.stop()
+                    done = true
+                }
+            }
+        }
+        wait("Audio lifecycle") { done }
+    }
+
     static func checkKnownSets(_ folders: [String]) throws {
-        precondition(SC55Synthesizer.native, "Set MPX68K_SC55_NATIVE=1 to check ROM sets")
         for path in folders {
             let roms = try SC55Synthesizer.readROMs(from: URL(fileURLWithPath: path))
             precondition(roms.count == 5 && roms[2...].allSatisfy { $0.count == 0x100000 && $0.startIndex == 0 })
-            var result: Error?
-            var done = false
-            SC55Synthesizer.shared.start(roms: roms) { error in
-                result = error
-                SC55Synthesizer.shared.stop()
-                done = true
-            }
-            let deadline = Date().addingTimeInterval(15)
-            while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-            precondition(done && result == nil, "\(path): \(String(describing: result))")
+            checkLifecycle(roms, path)
             print("Loaded \(path)")
         }
     }
@@ -67,10 +87,7 @@ struct SC55HostChecks {
         } catch {}
         for (name, sizes) in SC55Synthesizer.requiredROMs {
             var data = Data(repeating: 0, count: sizes.min()!)
-            if name == "sc55_rom1.bin" {
-                data[2] = 1
-                data[0x100] = 0x1a // Synthetic H8 SLEEP, not Roland firmware.
-            } else { data[0] = 1 }
+            data[0] = 1
             try data.write(to: folder.appendingPathComponent(name))
         }
         let roms = try SC55Synthesizer.readROMs(from: folder)
@@ -85,31 +102,13 @@ struct SC55HostChecks {
             _ = try SC55Synthesizer.readROMs(from: folder)
             assertionFailure("Blank ROM must fail")
         } catch {}
-        let synth = SC55Synthesizer.shared
-        var done = false
-        synth.onFailure = { message in fatalError(message) }
-        synth.start(roms: roms) { error in
-            precondition(error == nil, "\(String(describing: error))")
-            synth.send([0x90, 60, 100])
-            synth.send([0x80, 60, 0], delayMs: 300)
-            synth.setPaused(true)
-            synth.setPaused(false)
-            synth.reset()
-            synth.stop()
-            // A new start after pending callbacks must remain independent of the old generation.
-            synth.start(roms: roms) { error in
-                precondition(error == nil, "\(String(describing: error))")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    synth.stop()
-                    done = true
-                }
-            }
+        // Files of the right sizes that are not a supported set must be refused.
+        var refused = false
+        SC55Synthesizer.shared.start(roms: roms) { error in
+            precondition(error != nil, "Unknown firmware must fail")
+            refused = true
         }
-        let deadline = Date().addingTimeInterval(15)
-        while !done && Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        precondition(done, "Audio lifecycle checks timed out")
-        print("SC-55 host validation and audio lifecycle checks passed (synthetic silent firmware)")
+        wait("Refusal") { refused }
+        print("SC-55 host validation passed (synthetic files)")
     }
 }

@@ -3339,9 +3339,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         guard let controller = gameViewController?.gameScene?.midiOutputController else { return }
         let panel = NSOpenPanel()
         panel.title = "SC-55 ROM Folder"
-        panel.message = SC55Synthesizer.native
-            ? "SC-55 v1.21、SC-155、SC-55mkIIいずれかのROM一式が入ったフォルダを選択"
-            : "初代SC-55のROMを選択: sc55_rom1.bin、sc55_rom2.bin、sc55_waverom1.bin〜sc55_waverom3.bin（mkIIは非対応）"
+        panel.message = "SC-55 v1.21、SC-155、SC-55mkIIいずれかのROM一式が入ったフォルダを選択"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false

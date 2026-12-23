@@ -43,11 +43,9 @@ struct SC55MIDIEventQueue {
     }
 }
 
-/// One selected SC-55 engine; all core and audio scheduling work is serialized.
+/// The SC-55 engine; all synthesis and audio scheduling work is serialized.
 final class SC55Synthesizer {
     static let shared = SC55Synthesizer()
-    static let native = ProcessInfo.processInfo.environment["MPX68K_SC55_NATIVE"] == "1"
-    private let native = SC55Synthesizer.native
     private let worker = DispatchQueue(label: "MPX68K.SC55", qos: .userInteractive)
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -92,8 +90,6 @@ final class SC55Synthesizer {
     /// Known dumps by SHA-256, in `start(roms:)` order, so any file names work.
     /// The mkII set has one 2 MiB wave ROM, split into two banks after reading.
     private struct KnownSet {
-        let name: String
-        let nativeOnly: Bool
         let hashes: [String]
     }
 
@@ -103,16 +99,15 @@ final class SC55Synthesizer {
         "334b2d16be3c2362210fdbec1c866ad58badeb0f84fd9bf5d0ac599baf077cc2"
     ]
     private static let knownSets = [
-        KnownSet(name: "SC-55 v1.21", nativeOnly: false, hashes: [
+        KnownSet(hashes: [ // SC-55 v1.21
             "7e1bacd1d7c62ed66e465ba05597dcd60dfc13fc23de0287fdbce6cf906c6544",
             "effc6132d68f7e300aaef915ccdd08aba93606c22d23e580daf9ea6617913af1"
         ] + sc55Waves),
-        // Nuked's mk1 host has no SC-155 panel: every program plays the piano.
-        KnownSet(name: "SC-155", nativeOnly: true, hashes: [
+        KnownSet(hashes: [ // SC-155
             "24a65c97cdbaa847d6f59193523ce63c73394b4b693a6517ee79441f2fb8a3ee",
             "ceb7b9d3d9d264efe5dc3ba992b94f3be35eb6d0451abc574b6f6b5dc3db237b"
         ] + sc55Waves),
-        KnownSet(name: "SC-55mkII", nativeOnly: true, hashes: [
+        KnownSet(hashes: [ // SC-55mkII
             "8a1eb33c7599b746c0c50283e4349a1bb1773b5c0ec0e9661219bf6c067d2042",
             "a4c9fd821059054c7e7681d61f49ce6f42ed2fe407a7ec1ba0dfdc9722582ce0",
             "c6429e21b9b3a02fbd68ef0b2053668433bee0bccd537a71841bc70b8874243b",
@@ -142,20 +137,12 @@ final class SC55Synthesizer {
             let hash = sha256(data)
             if wanted.contains(hash) { found[hash] = data }
         }
-        let complete = knownSets.filter { set in set.hashes.allSatisfy { found[$0] != nil } }
-        guard let set = complete.first(where: { native || !$0.nativeOnly }) else {
-            if let set = complete.first { throw unsupported(set.name) }
-            return nil
-        }
+        guard let set = knownSets.first(where: { $0.hashes.allSatisfy { found[$0] != nil } }) else { return nil }
         return set.hashes.flatMap { hash -> [Data] in
             let data = found[hash]!
             // Rebase the halves: Data slices keep their parent's indices.
             return data.count == 0x200000 ? [Data(data.prefix(0x100000)), Data(data.suffix(0x100000))] : [data]
         }
-    }
-
-    private static func unsupported(_ name: String) -> NSError {
-        failure("\(name)のROMは独自SC-55音源でのみ使用できます。")
     }
 
     static func readROMs(from folder: URL) throws -> [Data] {
@@ -180,10 +167,6 @@ final class SC55Synthesizer {
             }
             return data
         }
-        if !native {
-            let cpu = sha256(roms[0])
-            if let set = knownSets.first(where: { $0.nativeOnly && $0.hashes[0] == cpu }) { throw unsupported(set.name) }
-        }
         return roms
     }
 
@@ -203,27 +186,19 @@ final class SC55Synthesizer {
                     roms[2].withUnsafeBytes { w1 in
                         roms[3].withUnsafeBytes { w2 in
                             roms[4].withUnsafeBytes { w3 in
-                                if self.native {
-                                    guard w1.count == w2.count, w2.count == w3.count else { return false }
-                                    return X68Native_Load(p1.bindMemory(to: UInt8.self).baseAddress, p1.count,
-                                                          p2.bindMemory(to: UInt8.self).baseAddress, p2.count,
-                                                          w1.bindMemory(to: UInt8.self).baseAddress,
-                                                          w2.bindMemory(to: UInt8.self).baseAddress,
-                                                          w3.bindMemory(to: UInt8.self).baseAddress, w1.count)
-                                }
-                                return X68SC55_Load(p1.bindMemory(to: UInt8.self).baseAddress, p1.count,
-                                            p2.bindMemory(to: UInt8.self).baseAddress, p2.count,
-                                            w1.bindMemory(to: UInt8.self).baseAddress,
-                                            w2.bindMemory(to: UInt8.self).baseAddress,
-                                            w3.bindMemory(to: UInt8.self).baseAddress, w1.count)
+                                guard w1.count == w2.count, w2.count == w3.count else { return false }
+                                return X68Native_Load(p1.bindMemory(to: UInt8.self).baseAddress, p1.count,
+                                                      p2.bindMemory(to: UInt8.self).baseAddress, p2.count,
+                                                      w1.bindMemory(to: UInt8.self).baseAddress,
+                                                      w2.bindMemory(to: UInt8.self).baseAddress,
+                                                      w3.bindMemory(to: UInt8.self).baseAddress, w1.count)
                             }
                         }
                     }
                 }
             }
             do {
-                guard loaded else { throw Self.failure("SC-55 ROMの読み込みに失敗しました。") }
-                if !self.native { try self.warmUpFirmware() }
+                guard loaded else { throw Self.failure("このROMセットには対応していません。SC-55 v1.21、SC-155、SC-55mkIIのROMを使用してください。") }
                 if self.audioBuffers.isEmpty {
                     var buffers: [AVAudioPCMBuffer] = []
                     for _ in 0..<3 {
@@ -254,7 +229,7 @@ final class SC55Synthesizer {
         running = false
         player.stop()
         engine.stop()
-        if native { X68Native_Unload() }
+        X68Native_Unload()
         pendingMIDI = SC55MIDIEventQueue()
     }
 
@@ -264,16 +239,7 @@ final class SC55Synthesizer {
             self.generation += 1
             self.player.stop()
             self.pendingMIDI = SC55MIDIEventQueue()
-            if self.native {
-                X68Native_Reset()
-            } else {
-                X68SC55_Reset()
-                do { try self.warmUpFirmware() }
-                catch {
-                    self.fail(error.localizedDescription)
-                    return
-                }
-            }
+            X68Native_Reset()
             for buffer in self.audioBuffers { self.scheduleBuffer(buffer, generation: self.generation) }
             self.player.play()
         }
@@ -304,29 +270,14 @@ final class SC55Synthesizer {
         DispatchQueue.main.async { self.onFailure?(message) }
     }
 
-    private func warmUpFirmware() throws {
-        // SC-55 v1.21 ignores MIDI during its cold-start initialization. Advance four
-        // emulated seconds silently before reporting ready (also after a system reset).
-        var left = [Float](repeating: 0, count: 1024)
-        var right = left
-        for _ in 0..<250 {
-            guard X68SC55_Render(&left, &right, 1024) else {
-                throw Self.failure("SC-55の起動に失敗しました。ROMセットを確認してください。")
-            }
-        }
-    }
-
     private func scheduleBuffer(_ buffer: AVAudioPCMBuffer, generation: Int) {
         guard running, self.generation == generation,
               let channels = buffer.floatChannelData else { return }
         // Check deadlines every 8 ms of audio, independently of SpriteKit frames.
         pendingMIDI.flush(dueBy: ProcessInfo.processInfo.systemUptime) { chunk in
-            native ? X68Native_Send(chunk, chunk.count) : X68SC55_Send(chunk, chunk.count)
+            X68Native_Send(chunk, chunk.count)
         }
-        let rendered = native
-            ? X68Native_Render(channels[0], channels[1], Int(framesPerBuffer))
-            : X68SC55_Render(channels[0], channels[1], Int(framesPerBuffer))
-        guard rendered else {
+        guard X68Native_Render(channels[0], channels[1], Int(framesPerBuffer)) else {
             fail("SC-55音源の処理が停止しました。ROMセットを確認してください。")
             return
         }

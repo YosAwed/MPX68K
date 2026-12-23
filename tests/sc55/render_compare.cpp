@@ -1,4 +1,5 @@
-// Offline A/B fixture. Build twice so neither engine links the other.
+// Offline A/B fixture. Build twice so neither engine links the other. The
+// reference is not in this repository; see REFERENCE in the Makefile.
 // The output file is interleaved stereo float32 at 64 kHz, one second per dry patch or two per effects take.
 #include "../../X68000 Shared/SC55/SC55Bridge.h"
 #include <algorithm>
@@ -14,6 +15,12 @@ constexpr auto load = X68Native_Load;
 constexpr auto sendBytes = X68Native_Send;
 constexpr auto render = X68Native_Render;
 #else
+extern "C" {
+bool X68SC55_Load(const uint8_t *, size_t, const uint8_t *, size_t,
+                  const uint8_t *, const uint8_t *, const uint8_t *, size_t);
+bool X68SC55_Send(const uint8_t *, size_t);
+bool X68SC55_Render(float *, float *, size_t);
+}
 constexpr auto load = X68SC55_Load;
 constexpr auto sendBytes = X68SC55_Send;
 constexpr auto render = X68SC55_Render;

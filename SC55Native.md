@@ -1,8 +1,8 @@
 # SC-55 独自音源の実装状況と NukedSC55 との差
 
-対象は MPX68K の [SC55Native](X68000%20Shared/SC55Native/) と、SC-55 mk1 v1.21 の実 ROM。比較先はリポジトリ内の NukedSC55。実機のアナログ出力はまだ測定していない。
+対象は MPX68K の [SC55Native](X68000%20Shared/SC55Native/) と、SC-55 mk1 v1.21 の実 ROM。比較先は、以前リポジトリに含めていた NukedSC55。実機のアナログ出力はまだ測定していない。
 
-**現状は切り替え可能な試験実装。** macOS アプリでは起動時に環境変数 `MPX68K_SC55_NATIVE=1` を指定すると独自音源を選択する。未設定時の既定は NukedSC55。[Swift 側の切り替え](X68000%20Shared/SC55/SC55Synthesizer.swift) と [Xcode プロジェクト](X68000.xcodeproj/project.pbxproj) を参照。両コアともビルド対象のため、実行時に切り替えても配布物から NukedSC55 は外れない。GPL 依存の解消という当初の目的には、ビルド・リンク対象の分離、配布物の点検、ライセンスと出典の確認が残る。
+内蔵 SC-55 の音源はこの実装だけで、NukedSC55 は 2026-12-23 に取り除いた。[Swift 側](X68000%20Shared/SC55/SC55Synthesizer.swift) が ROM を読み、音声を出力する。
 
 ## 実装した範囲
 
@@ -53,7 +53,7 @@
 | SC-55mkII（r15199858 / r00233567） | 対応済み | 表の番地が −0x28C（キー追従のみ 0x1310）、エフェクトのプリセットが 0x00 から、波形バンク 0・1・2 が PCM1 前半・後半・PCM2、最大28音。音源は 33.1 kHz で動かし、出力時に 64 kHz へ変換する |
 
 - CPU ROM の変換表は、v1.21、SC-155、mkII で中身が同じ。番地だけが違うので、既知の番地を順に調べ、内容で機種を決める。
-- アプリは既知の ROM を SHA-256 で見分けるので、SC-155 と mkII は元のファイル名のままフォルダを選べる。SC-155 は SC-55 の波形 ROM 3枚を同じフォルダに置く。NukedSC55 を選んでいるときは両機種とも読み込みを断る。
+- アプリは既知の ROM を SHA-256 で見分けるので、SC-155 と mkII は元のファイル名のままフォルダを選べる。SC-155 は SC-55 の波形 ROM 3枚を同じフォルダに置く。それ以外の ROM は読み込みを断る。
 - SC-155 の NukedSC55 側はプログラムチェンジを受け付けないため、旋律はピアノだけを比較した。制御に使う表は v1.21 と同一。
 - ファームウェア 1.00 と 2.00 の ROM は手元になく、未確認。
 
@@ -129,16 +129,21 @@ LFO の開始位置、音程、定位などに乱数を使う音色と、位相�
 ```sh
 ROM_DIR="$HOME/Downloads/Roland SC-55 v1.21"
 make -C tests/sc55 native ROM_DIR="$ROM_DIR"
-make -C tests/sc55 compare ROM_DIR="$ROM_DIR"
-make -C tests/sc55 compare-catalog ROM_DIR="$ROM_DIR"
+
+# 比較には、履歴から取り出した NukedSC55 が要る
+mkdir -p /tmp/sc55-reference
+git archive f5a6406 "X68000 Shared/SC55" | tar -x -C /tmp/sc55-reference
+REFERENCE="/tmp/sc55-reference/X68000 Shared/SC55/core"
+make -C tests/sc55 compare ROM_DIR="$ROM_DIR" REFERENCE="$REFERENCE"
+make -C tests/sc55 compare-catalog ROM_DIR="$ROM_DIR" REFERENCE="$REFERENCE"
 ```
 
 必要なファイルは `sc55_rom1.bin`、`sc55_rom2.bin`、`sc55_waverom1.bin` ～ `sc55_waverom3.bin`。最後のコマンドは一時ディレクトリに `ranking.csv` と `notes.csv`、比較用の音声を出力する。生音声は2本で約1.8 GB。ROM と音声はリポジトリに含めない。`native` は v1.21、SC-155、mkII の3種で通過を確認した。
 
 ## 次に確認すること
 
-1. 実際の曲を聴き比べる。数値だけでは、聴いて区別できないことの証明にならない。
-2. macOS アプリでの実時間再生。Debug・Release のビルドは確認したが、アプリ上での再生は未確認。
-3. 実機ライン出力との比較。
-4. 発音中のドラム設定の変更。
-5. 既定の音源を切り替え、NukedSC55 を含まない構成でリンクと起動、配布物の依存関係と出典表記を確認する。
+1. 実機ライン出力との比較。
+2. 発音中のドラム設定の変更。
+3. ファームウェア 1.00・2.00 への対応。
+
+2026-12-23 に、アプリで悪魔城ドラキュラの曲04 を NukedSC55 と聴き比べた（聴取者1名、ブラインドではない）。最後まで残っていたギターの定位の違いは、発音順を直した版で消えた。
