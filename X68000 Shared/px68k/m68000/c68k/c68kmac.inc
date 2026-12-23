@@ -68,9 +68,11 @@ extern void TRACE(int,c68k_struc*,int,int);
     NEXT
 
 #define SET_PC(A)               \
-    CPU->BasePC = CPU->Fetch[((A) >> C68K_FETCH_SFT) & C68K_FETCH_MASK];    \
-    CPU->BasePC -= (A) & 0xFF000000;    \
-    PC = (A) + CPU->BasePC;
+    {                           \
+        const u32 newPC = (u32)(A);                     \
+        CPU->BasePC = C68k_Fetch_Base(CPU, newPC);      \
+        PC = newPC + CPU->BasePC;                       \
+    }
 
 #define PRE_IO                  \
     CPU->CycleIO = CCnt;

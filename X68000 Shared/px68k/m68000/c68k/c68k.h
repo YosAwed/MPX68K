@@ -158,7 +158,27 @@ typedef struct {
 	pointer Fetch[C68K_FETCH_BANK];             // 32 bytes aligned
 
     u32 BusErrorAddr;   // the address whose access faulted
+    u32 DoubleFault;    // the bus error handler could not be fetched either: stopped until reset
+    u32 FetchLimit[C68K_FETCH_BANK];    // bytes of each bank that code can be fetched from (0: none)
 } c68k_struc;
+
+// Values of BusError
+#define C68K_ACCESS_FAULT   1       // an instruction's read or write
+#define C68K_FETCH_FAULT    2       // the program counter itself
+
+// What the program counter points at while it is somewhere no code can be
+// fetched from: an ILLEGAL opcode, whose handler takes the bus error instead.
+extern const u16 C68k_Fetch_Trap[8];
+
+// The value to add to a 68000 address to get the host address of its code.
+static inline pointer C68k_Fetch_Base(const c68k_struc *cpu, u32 adr)
+{
+    const u32 bank = (adr >> C68K_FETCH_SFT) & C68K_FETCH_MASK;
+
+    if ((adr & ((1 << C68K_FETCH_SFT) - 1)) < cpu->FetchLimit[bank])
+        return cpu->Fetch[bank] - (adr & 0xFF000000);
+    return (pointer)C68k_Fetch_Trap - adr;
+}
 
 
 // 68K core var declaration
