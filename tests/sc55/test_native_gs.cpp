@@ -1,5 +1,7 @@
-// Optional mk1 integration test: pass the directory containing the five dumps.
+// Optional integration test: pass the directory containing the five dumps. For
+// mkII, waverom1 and waverom2 are the halves of its 2 MiB PCM ROM.
 #include "../../X68000 Shared/SC55/SC55Bridge.h"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -122,7 +124,7 @@ static void performanceTest() {
     assert(Audio(9, 38).l == 0);
 }
 
-static void allocationTest() {
+static void allocationTest(unsigned polyphony) {
     // Isolate the first part following overload. Identical synchronized
     // partials add linearly, so the amplitude counts the remaining slots.
     auto remaining = [](unsigned part, unsigned preset, bool custom) {
@@ -150,14 +152,16 @@ static void allocationTest() {
     const double zero = remaining(15, 80, false);
     std::printf("Overload: %.2f, %.2f, %.2f, %.2f remaining partials\n",
                 6., 6*four/six, 6*three/six, 6*zero/six);
-    assert(six > 0 && std::abs(6*four/six - 4) < 0.01);
+    // 20 overloading partials leave this many of the 24 or 28 slots.
+    const double kept = std::min(6u, polyphony - 20);
+    assert(six > 0 && std::abs(6*four/six - kept) < 0.01);
     assert(std::abs(6*three/six - 3) < 0.01 && zero == 0);
 
-    // A 25th partial should evict only the first note on this part.
-    auto chord = [](unsigned skip) {
+    // One partial too many should evict only the first note on this part.
+    auto chord = [=](unsigned skip) {
         reset();
         send({0xc0, 79, 0xb0, 91, 0});
-        for (unsigned i = skip; i < 25; ++i) send({0x90, uint8_t(48+i), 45});
+        for (unsigned i = skip; i <= polyphony; ++i) send({0x90, uint8_t(48+i), 45});
         std::vector<float> left(4096), right(4096);
         assert(X68Native_Render(left.data(), right.data(), left.size()));
         return left;
@@ -275,6 +279,8 @@ int main(int argc, char **argv) {
     // At this point in the sweep the reference pitches are ~154 and 216 Hz.
     assert(std::abs(lowPitch - 154) < 6 && std::abs(midPitch / lowPitch - std::sqrt(2.)) < 0.05);
     performanceTest();
-    allocationTest();
+    // mkII firmware fills the 512 KiB control ROM; mk1 dumps repeat 256 KiB.
+    const bool mk2 = rom.size() == 0x80000 && !std::equal(rom.begin(), rom.begin() + 0x40000, rom.begin() + 0x40000);
+    allocationTest(mk2 ? 28 : 24);
     X68Native_Unload();
 }

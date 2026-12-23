@@ -14,6 +14,7 @@ class WaveROM {
     // Prefix sums allow overlapping instruments to have independent origins.
     // Double retains the exact binary fractions even across an entire chip.
     std::vector<double> pcm;
+    Model model = Model::mk1;
 
     static size_t physical(size_t logical) {
         if (logical < 32) return logical;
@@ -26,7 +27,8 @@ class WaveROM {
     }
 
 public:
-    bool load(const uint8_t *a, const uint8_t *b, const uint8_t *c, size_t bytes) {
+    // For mkII, a and b are the two halves of the 2 MiB chip.
+    bool load(const uint8_t *a, const uint8_t *b, const uint8_t *c, size_t bytes, Model kind) {
         if (!a || !b || !c || bytes != chipSize) return false;
         std::array<unsigned, 256> bus{};
         constexpr unsigned bitWeight[] = {2,128,1,64,4,8,32,16};
@@ -35,6 +37,7 @@ public:
                 if (x & (1u << i)) bus[x] += bitWeight[i];
 
         const uint8_t *chips[] = {a, b, c};
+        model = kind;
         pcm.resize(3 * chipSize);
         double sum[3]{};
         for (size_t base = 0; base < chipSize; base += 32) {
@@ -59,14 +62,16 @@ public:
 
     bool play(const Sample &s, SamplePlayer &player) const {
         const unsigned bank = (s.address >> 20) & 7;
-        if (bank != 0 && bank != 2 && bank != 4) return false;
+        if (model == Model::mk1 && (bank & 1)) return false;
+        const unsigned chip = model == Model::mk1 ? bank / 2 : bank;
+        if (chip > 2) return false;
         const size_t offset = s.address & (chipSize - 1);
         // A full-span alternating loop uses both endpoints (including
         // frame zero). Its loop distance equals the last frame index.
         const bool fullSpan = s.loop == Loop::alternating && s.loopLength == s.length;
         const size_t frames = size_t(s.length) + (s.loop == Loop::once || fullSpan);
         if (!frames || frames > chipSize - offset) return false;
-        const size_t index = chipSize * (bank / 2) + offset;
+        const size_t index = chipSize * chip + offset;
         if (index >= pcm.size()) return false;
         return player.start(pcm.data(), pcm.size(), index, frames, s.loop,
                             size_t(s.loopLength) + 1, 0, offset ? pcm[index-1] : 0);

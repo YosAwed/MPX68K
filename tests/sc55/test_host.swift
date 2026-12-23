@@ -34,7 +34,29 @@ struct SC55HostChecks {
         queue.flush(dueBy: 30) { _ in preconditionFailure("Reset leaked delayed MIDI") }
     }
 
+    /// Optional: each folder holds one real set under its original file names.
+    static func checkKnownSets(_ folders: [String]) throws {
+        precondition(SC55Synthesizer.native, "Set MPX68K_SC55_NATIVE=1 to check ROM sets")
+        for path in folders {
+            let roms = try SC55Synthesizer.readROMs(from: URL(fileURLWithPath: path))
+            precondition(roms.count == 5 && roms[2...].allSatisfy { $0.count == 0x100000 && $0.startIndex == 0 })
+            var result: Error?
+            var done = false
+            SC55Synthesizer.shared.start(roms: roms) { error in
+                result = error
+                SC55Synthesizer.shared.stop()
+                done = true
+            }
+            let deadline = Date().addingTimeInterval(15)
+            while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            precondition(done && result == nil, "\(path): \(String(describing: result))")
+            print("Loaded \(path)")
+        }
+    }
+
     static func main() throws {
+        let folders = Array(CommandLine.arguments.dropFirst())
+        if !folders.isEmpty { return try checkKnownSets(folders) }
         checkMIDIDeadlines()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

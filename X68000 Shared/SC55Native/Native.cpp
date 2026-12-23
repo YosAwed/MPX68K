@@ -127,7 +127,9 @@ struct Synth {
     unsigned latencyIndex = 0;
     PanLaw panLaw;
     uint32_t randomState = 1;
-    std::array<Voice, 24> voices{};
+    // mk1 plays 24 partials and mkII 28. Slots past the limit stay idle.
+    std::array<Voice, 28> voices{};
+    size_t polyphony = 24;
     std::array<Channel, 16> channels{};
     std::array<unsigned, 16> reserve{};
     uint64_t sequence = 0;
@@ -161,7 +163,7 @@ struct Synth {
         }
         unsigned total = 0;
         for (auto n : reserve) total += n;
-        if (total > voices.size()) reserve.fill(0);
+        if (total > polyphony) reserve.fill(0);
         fade = {};
         sequence = status = 0;
         pending = false;
@@ -173,25 +175,25 @@ struct Synth {
         if (!count) return false;
         std::array<unsigned, 16> used{};
         for (const auto &v : voices) if (v.player.active()) ++used[v.channel];
-        size_t slots[2] = {voices.size(), voices.size()};
+        size_t slots[2] = {polyphony, polyphony};
         for (unsigned layer = 0; layer < count; ++layer) {
             size_t &slot = slots[layer];
-            for (size_t i = 0; i < voices.size(); ++i) {
+            for (size_t i = 0; i < polyphony; ++i) {
                 if (layer && i == slots[0]) continue;
                 const Voice &v = voices[i];
                 if (!v.player.active()) { slot = i; break; }
                 if (used[v.channel] <= reserve[priority(v.channel)]) continue;
-                if (slot == voices.size() || priority(v.channel) > priority(voices[slot].channel) ||
+                if (slot == polyphony || priority(v.channel) > priority(voices[slot].channel) ||
                     (v.channel == voices[slot].channel && v.age < voices[slot].age)) slot = i;
             }
             // All other parts are protected. Reuse the oldest slot of our own part.
-            if (slot == voices.size()) {
-                for (size_t i = 0; i < voices.size(); ++i) {
+            if (slot == polyphony) {
+                for (size_t i = 0; i < polyphony; ++i) {
                     if ((layer && i == slots[0]) || voices[i].channel != ch) continue;
-                    if (slot == voices.size() || voices[i].age < voices[slot].age) slot = i;
+                    if (slot == polyphony || voices[i].age < voices[slot].age) slot = i;
                 }
             }
-            if (slot == voices.size()) return false;
+            if (slot == polyphony) return false;
             if (voices[slot].player.active()) --used[voices[slot].channel];
         }
         for (unsigned i = 0; i < count; ++i) {
@@ -402,7 +404,7 @@ struct Synth {
             std::copy_n(values, count, next.begin() + (start - 0x10));
             unsigned total = 0;
             for (auto n : next) total += n;
-            if (total <= voices.size()) reserve = next;
+            if (total <= polyphony) reserve = next;
             return;
         }
         if (page == 1 && start >= 0x30 && start + count <= 0x40) {
@@ -546,8 +548,10 @@ bool X68Native_Load(const uint8_t *cpu, size_t cpuSize, const uint8_t *control, 
     auto next = std::make_unique<Synth>();
     next->lut.load(cpu, cpuSize);
     next->panLaw.load(cpu, cpuSize);
-    if (!next->control.loadMk1V120(control, size) || !next->waves.load(a, b, c, bytes) ||
-        !next->trigger(0, 60, 100)) return false;
+    if (!next->control.load(control, size) ||
+        !next->waves.load(a, b, c, bytes, next->control.model())) return false;
+    next->polyphony = next->control.model() == Model::mk2 ? 28 : 24;
+    if (!next->trigger(0, 60, 100)) return false;
     next->reset();
     synth = std::move(next);
     return true;

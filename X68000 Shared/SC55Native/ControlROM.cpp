@@ -43,19 +43,36 @@ bool readLayer(const uint8_t *rom, const uint8_t *params, unsigned key, Layer &o
     std::copy_n(params, out.parameters.size(), out.parameters.begin());
     return true;
 }
+
+// mk1 decodes its three chips at wave banks 0, 2 and 4. mkII has a double-size
+// chip at banks 0 and 1, followed by the other at bank 2.
+bool usesMk2Banks(const uint8_t *rom) {
+    bool found = false;
+    for (size_t page : {0x10000, 0x20000})
+        for (size_t i = page + 0xdec0; i < page + 0x10000; i += 16) {
+            const unsigned bank = (rom[i + 1] >> 4) & 7;
+            if (rom[i + 10] > 2) continue; // Unused record
+            if (bank > 2) return false;
+            found |= bank == 1;
+        }
+    return found;
+}
 } // namespace
 
-bool ControlROM::loadMk1V120(const uint8_t *bytes, size_t size) {
+bool ControlROM::load(const uint8_t *bytes, size_t size) {
     if (!bytes || (size != romSize && size != 2 * romSize)) return false;
-    if (size == 2 * romSize && !std::equal(bytes, bytes + romSize, bytes + romSize))
-        return false;
-
     ControlROM candidate;
+    if (size == 2 * romSize && !std::equal(bytes, bytes + romSize, bytes + romSize)) {
+        if (!usesMk2Banks(bytes)) return false;
+        candidate.kind = Model::mk2;
+    }
+    // Every table lies in the first half; the rest of a mkII ROM is firmware.
     candidate.data.assign(bytes, bytes + romSize);
     VoicePlan plan;
     // Structural sanity check, not firmware identification.
     if (!candidate.melodic(0, 0, 60, plan)) return false;
     data.swap(candidate.data);
+    kind = candidate.kind;
     return true;
 }
 

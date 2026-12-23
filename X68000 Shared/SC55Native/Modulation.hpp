@@ -15,6 +15,32 @@ inline float limit(float x, float low, float high) {
     return std::max(low, std::min(high, x));
 }
 
+// The conversion tables are the same in every known CPU ROM, but the firmware
+// around them moves them. Offsets are relative to SC-55 v1.21.
+struct CPULayout {
+    unsigned shift;     // Subtracted from the v1.21 address of the main block.
+    unsigned keyFollow; // Lies outside that block.
+
+    static const CPULayout *find(const uint8_t *rom, size_t size) {
+        static constexpr CPULayout known[] = {
+            {0, 0x14c6},     // SC-55 v1.21
+            {0x1e, 0x14e8},  // SC-155
+            {0x28c, 0x1310}, // SC-55mkII
+        };
+        if (!rom || size != 0x8000) return nullptr;
+        for (const auto &layout : known) {
+            // A half sine from 0 to 0 and unity tracking at its center entry.
+            const auto sine = rom + 0x7412 - layout.shift;
+            bool match = sine[0] <= 8 && sine[64] >= 100 && sine[128] <= 8 &&
+                         rom[layout.keyFollow + 20] == 0x7f && rom[layout.keyFollow + 21] == 0xff;
+            for (unsigned i = 0; match && i < 64; ++i)
+                match = sine[i] <= sine[i+1] && sine[128-i] <= sine[127-i];
+            if (match) return &layout;
+        }
+        return nullptr;
+    }
+};
+
 struct ModTables {
     std::array<uint16_t, 128> rate{}, duration{}, pitch{}, filter{};
     std::array<uint8_t, 129> sine{};
@@ -26,29 +52,28 @@ struct ModTables {
 
     void load(const uint8_t *rom, size_t size) {
         valid = false;
-        if (!rom || size != 0x8000) return;
-        // Guard against selecting the wrong MCU revision. Never execute ROM code.
-        std::copy_n(rom + 0x7412, sine.size(), sine.begin());
-        if (sine[0] > 8 || sine[64] < 100 || sine[128] > 8 ||
-            !std::is_sorted(sine.begin(), sine.begin() + 65) ||
-            !std::is_sorted(sine.rbegin(), sine.rbegin() + 65)) return;
-        auto read = [&](unsigned addr) { return 256 * rom[addr] + rom[addr + 1]; };
+        // Guard against an unknown MCU revision. Never execute ROM code.
+        const auto layout = CPULayout::find(rom, size);
+        if (!layout) return;
+        const auto block = rom - layout->shift;
+        std::copy_n(block + 0x7412, sine.size(), sine.begin());
+        auto read = [](const uint8_t *p) { return 256 * p[0] + p[1]; };
         for (unsigned i = 0; i < keyFollow.size(); ++i)
-            keyFollow[i] = read(0x14c6 + 2*i);
+            keyFollow[i] = read(rom + layout->keyFollow + 2*i);
         for (unsigned i = 0; i < 128; ++i) {
-            pitchDepth[i] = read(0x78f2 + 2*i);
-            portamento[i] = read(0x7a32 + 2*i);
-            times[i] = read(0x6f12 + 2*i);
-            depth[i] = read(0x7512 + 2*i);
-            resonance[i] = rom[0x7816+i];
-            attenuation[i] = rom[0x6b0f+i];
-            rate[i] = read(0x7012 + 2*i);
-            duration[i] = read(0x7112 + 2*i);
-            filter[i] = read(0x7212 + 2*i);
-            pitch[i] = read(0x7312 + 2*i);
+            pitchDepth[i] = read(block + 0x78f2 + 2*i);
+            portamento[i] = read(block + 0x7a32 + 2*i);
+            times[i] = read(block + 0x6f12 + 2*i);
+            depth[i] = read(block + 0x7512 + 2*i);
+            resonance[i] = block[0x7816+i];
+            attenuation[i] = block[0x6b0f+i];
+            rate[i] = read(block + 0x7012 + 2*i);
+            duration[i] = read(block + 0x7112 + 2*i);
+            filter[i] = read(block + 0x7212 + 2*i);
+            pitch[i] = read(block + 0x7312 + 2*i);
         }
         for (unsigned i = 0; i <= 128; ++i)
-            cutoff[i] = std::asin(std::min(1.f, read(0x7612 + 2*i) / 32768.f)) * 32000 / pi;
+            cutoff[i] = std::asin(std::min(1.f, read(block + 0x7612 + 2*i) / 32768.f)) * 32000 / pi;
         valid = rate[100] > rate[10] && duration[5] > duration[100];
     }
 

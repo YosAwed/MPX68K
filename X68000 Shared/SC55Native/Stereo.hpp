@@ -12,11 +12,12 @@ struct PanLaw {
     std::array<float, 129> gain{};
 
     void load(const uint8_t *cpu, size_t bytes) {
-        const bool useROM = cpu && bytes == 0x8000 && cpu[0x6c8f] == 0 &&
-                            cpu[0x6d0f] == 127 && cpu[0x6ccf] > 0 &&
-                            std::is_sorted(cpu + 0x6c8f, cpu + 0x6d10);
+        const auto layout = CPULayout::find(cpu, bytes);
+        const uint8_t *table = layout ? cpu + 0x6c8f - layout->shift : nullptr;
+        if (table && (table[0] || !table[64] || table[128] != 127 ||
+                      !std::is_sorted(table, table + 129))) table = nullptr;
         for (unsigned i = 0; i <= 128; ++i)
-            gain[i] = useROM ? cpu[0x6c8f+i] / 127.f : std::sin(i * pi / 256);
+            gain[i] = table ? table[i] / 127.f : std::sin(i * pi / 256);
     }
 
     Stereo position(int pan) const {

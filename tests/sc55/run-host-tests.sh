@@ -1,5 +1,6 @@
 #!/bin/sh
-# macOS-only ROM validation and AVAudioEngine lifecycle checks. No Roland ROMs.
+# macOS-only ROM validation and AVAudioEngine lifecycle checks. No Roland ROMs
+# needed; pass folders of SC-55, SC-155 or SC-55mkII dumps to load those too.
 set -eu
 cd "$(dirname "$0")/../.."
 sc55_test_dir=$(mktemp -d /tmp/mpx68k-sc55-host.XXXXXX)
@@ -13,3 +14,4 @@ xcrun swiftc -module-cache-path "$sc55_test_dir/modules" \
     "X68000 Shared/SC55/SC55Synthesizer.swift" tests/sc55/test_host.swift \
     "$sc55_test_dir/"*.o -lc++ -o "$sc55_test_dir/test-host"
 "$sc55_test_dir/test-host"
+[ $# -eq 0 ] || MPX68K_SC55_NATIVE=1 "$sc55_test_dir/test-host" "$@"
