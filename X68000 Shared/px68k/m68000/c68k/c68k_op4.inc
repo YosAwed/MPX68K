@@ -5178,6 +5178,14 @@ case 0x4AFC:
 	 * Line-F (c68k_opA.inc / c68k_opF.inc) already apply this correction;
 	 * gen68k.c's GenILLEGAL omits it. Matches px68k upstream and MX68K P603. */
 	PC -= 2;
+	if (PC == (pointer)C68k_Fetch_Trap)
+	{
+		/* Not an instruction: no code can be fetched from this address. */
+		CCnt -= 4;
+		CPU->BusError = C68K_FETCH_FAULT;
+		CPU->BusErrorAddr = (u32)(PC - CPU->BasePC);
+		goto C68k_Exec_End;
+	}
 		if (!CPU->flag_S)
 		{
 			res = CPU->USP;

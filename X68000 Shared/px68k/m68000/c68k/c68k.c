@@ -88,6 +88,7 @@ s32 FASTCALL C68k_Reset(c68k_struc *cpu)
 {
     memset(cpu, 0, ((u8 *)&(cpu->BusError)) - ((u8 *)&(cpu->D[0])));
     cpu->BusError = 0;
+    cpu->DoubleFault = 0;
     
     cpu->flag_notZ = 1;
     cpu->flag_I = 7;
@@ -141,7 +142,7 @@ void FASTCALL C68k_Bus_Error(c68k_struc *cpu, u32 address)
     // looking at the same address), and only the first one of an instruction.
     if ((cpu->Status & C68K_RUNNING) && !cpu->BusError)
     {
-        cpu->BusError = 1;
+        cpu->BusError = C68K_ACCESS_FAULT;
         cpu->BusErrorAddr = address;
     }
 }
@@ -226,6 +227,9 @@ void C68k_Write_Long(c68k_struc *cpu, u32 adr, u32 data)
 // setting core functions
 //////////////////////////
 
+const u16 C68k_Fetch_Trap[8] = { 0x4AFC, 0x4AFC, 0x4AFC, 0x4AFC, 0x4AFC, 0x4AFC, 0x4AFC, 0x4AFC };
+
+// low_adr must be the start of a bank; the last bank may be mapped in part.
 void C68k_Set_Fetch(c68k_struc *cpu, u32 low_adr, u32 high_adr, pointer fetch_adr)
 {
     u32 i, j;
@@ -233,7 +237,12 @@ void C68k_Set_Fetch(c68k_struc *cpu, u32 low_adr, u32 high_adr, pointer fetch_ad
     i = (low_adr >> C68K_FETCH_SFT) & C68K_FETCH_MASK;
     j = (high_adr >> C68K_FETCH_SFT) & C68K_FETCH_MASK;
     fetch_adr -= i << C68K_FETCH_SFT;
-    while (i <= j) cpu->Fetch[i++] = fetch_adr;
+    for (; i <= j; i++)
+    {
+        cpu->Fetch[i] = fetch_adr;
+        cpu->FetchLimit[i] = (i < j) ? (1 << C68K_FETCH_SFT)
+                                     : (high_adr & ((1 << C68K_FETCH_SFT) - 1)) + 1;
+    }
 }
 
 void C68k_Set_ReadB(c68k_struc *cpu, C68K_READ *Func)
@@ -304,7 +313,7 @@ void C68k_Set_AReg(c68k_struc *cpu, u32 num, u32 val)
 
 void C68k_Set_PC(c68k_struc *cpu, u32 val)
 {
-    cpu->BasePC = cpu->Fetch[(val >> C68K_FETCH_SFT) & C68K_FETCH_MASK];
+    cpu->BasePC = C68k_Fetch_Base(cpu, val);
     cpu->PC = val + cpu->BasePC;
 }
 
