@@ -120,9 +120,9 @@ final class SC55Synthesizer {
     }
 
     /// Finds a complete known set among the regular files directly in the folder.
-    private static func identifyROMs(in folder: URL) throws -> [Data]? {
+    private static func identifyROMs(in folder: URL, knownSets: [[String]]) throws -> [Data]? {
         let sizes: Set<Int> = [0x8000, 0x40000, 0x80000, 0x100000, 0x200000]
-        let wanted = Set(knownSets.flatMap(\.hashes))
+        let wanted = Set(knownSets.flatMap { $0 })
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
         let files = try FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
@@ -133,12 +133,15 @@ final class SC55Synthesizer {
                   let size = values.fileSize, sizes.contains(size) else { continue }
             examined += 1
             guard examined <= 64 else { break } // Not a ROM folder.
-            guard let data = try? Data(contentsOf: url), data.count == size else { continue }
+            guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
+            let data = (try? handle.read(upToCount: size + 1)) ?? nil
+            try? handle.close()
+            guard let data, data.count == size else { continue }
             let hash = sha256(data)
             if wanted.contains(hash) { found[hash] = data }
         }
-        guard let set = knownSets.first(where: { $0.hashes.allSatisfy { found[$0] != nil } }) else { return nil }
-        return set.hashes.flatMap { hash -> [Data] in
+        guard let set = knownSets.first(where: { $0.allSatisfy { found[$0] != nil } }) else { return nil }
+        return set.flatMap { hash -> [Data] in
             let data = found[hash]!
             // Rebase the halves: Data slices keep their parent's indices.
             return data.count == 0x200000 ? [Data(data.prefix(0x100000)), Data(data.suffix(0x100000))] : [data]
@@ -146,12 +149,16 @@ final class SC55Synthesizer {
     }
 
     static func readROMs(from folder: URL) throws -> [Data] {
+        try readROMs(from: folder, knownSets: knownSets.map(\.hashes))
+    }
+
+    static func readROMs(from folder: URL, knownSets: [[String]]) throws -> [Data] {
         let accessed = folder.startAccessingSecurityScopedResource()
         defer { if accessed { folder.stopAccessingSecurityScopedResource() } }
-        let named = requiredROMs.contains {
+        let allNamed = requiredROMs.allSatisfy {
             FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.0).path)
         }
-        if !named, let roms = try identifyROMs(in: folder) { return roms }
+        if !allNamed, let roms = try identifyROMs(in: folder, knownSets: knownSets) { return roms }
         let roms = try requiredROMs.map { name, sizes in
             let url = folder.appendingPathComponent(name)
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])

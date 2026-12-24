@@ -94,11 +94,11 @@ SwiftUI is used only for floating/auxiliary panels under `X68000 macOS/`, not fo
 
 | View / model | File | Hosting | Update pattern / when to profile |
 | --- | --- | --- | --- |
-| `SoftwareKeyboardView` + `SoftwareKeyboardModel` | `SoftwareKeyboard.swift` | `SoftwareKeyboardWindowController` → `NSHostingView` subclass | `ObservableObject` / `@Published`; a **30 Hz** `Timer` reads lit keys / LEDs from the core but assigns `litCodes` / `ledState` only when they change, so an idle keyboard causes no updates. `SoftwareKeyboardView` observes the whole model, so one key or LED change re-evaluates its body and can re-evaluate every `SoftwareKeyCap` — primary candidate for Cause & Effect Graph work when keyboard redraws feel heavy |
+| `SoftwareKeyboardView` + `SoftwareKeyboardModel` | `SoftwareKeyboard.swift` | `SoftwareKeyboardWindowController` → `NSHostingView` subclass | `ObservableObject` / `@Published`; a **30 Hz** `Timer` reads lit keys / LEDs from the core and publishes only when they change (idle polling causes no updates). Since 4.10 (build 960), key cap state is scoped so only affected `SoftwareKeyCap` views re-evaluate — still the primary candidate to re-verify with Cause & Effect Graph if keyboard redraws feel heavy |
 | `MonitorView` | `MonitorView.swift` | `MonitorWindowController` → `NSHostingView` | `@State` + command-driven CPU/memory refresh; useful when the Machine Monitor scrolls or refreshes registers excessively |
 | `CRTSettingsPanel` | `GameViewController.swift` | `CRTSettingsWindowController` → `NSHostingView` | `@State` sliders/presets with callbacks into `GameScene`; useful when CRT slider edits cause unexpected body re-evaluation |
 
-When diagnosing unexpected SwiftUI re-renders, start with the software keyboard (one key or LED change fans out to the whole key grid), then the monitor window during active debug use, then the CRT panel during slider interaction.
+When diagnosing unexpected SwiftUI re-renders, check the software keyboard (if key cap scoping regresses), then the monitor window during active debug use, then the CRT panel during slider interaction.
 
 ## Development Guidelines
 

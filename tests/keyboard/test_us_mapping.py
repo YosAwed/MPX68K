@@ -60,6 +60,9 @@ for num, index in fkey_map.items():
 print('X68000 function key mappings passed')
 
 # Exercise actual key-down/key-up code with fake events and a recording core.
+host_start = scene.index('    private func pressHostKey(')
+host_end = scene.index('    static let configurableFunctionKeys:', host_start)
+host_methods = scene[host_start:host_end].replace('private func', 'func')
 start = scene.index('    private func usSymbolMapping(')
 end = scene.index('    func getBaseCharacterForKeyCode(', start)
 methods = scene[start:end].replace('private func', 'func').replace('override func', 'func')
@@ -90,10 +93,11 @@ class Keyboard {
     var joycard: Joycard? = Joycard()
     var isShiftKeyPressed = false
     var mappedPressedKeys: [UInt16: (index: UInt32, shift: Bool)] = [:]
+    var hostPressedKeys: [UInt16: UInt32] = [:]
     func handleX68KeyboardInput(_ event: NSEvent, isKeyDown: Bool) {
         _ = handleMappedKeyboardInput(event, isKeyDown: isKeyDown)
     }
-'''+config+methods+r'''
+'''+host_methods+config+methods+r'''
 }
 let suiteName = "MPX68K.KeyboardTests.\(UUID().uuidString)"
 let testDefaults = UserDefaults(suiteName: suiteName)!
@@ -168,8 +172,8 @@ let star = NSEvent(keyCode: 28, characters: "*", modifierFlags: .shift)
 precondition(special.handleMappedKeyboardInput(star, isKeyDown: true))
 let f1 = NSEvent(keyCode: 122, characters: nil, modifierFlags: .shift)
 let left = NSEvent(keyCode: 123, characters: nil, modifierFlags: .shift)
-X68000_Key_Down(special.getMacKeyToX68KeyTableIndex(f1.keyCode))
-X68000_Key_Down(special.getMacKeyToX68KeyTableIndex(left.keyCode))
+special.pressHostKey(f1.keyCode, index: special.getMacKeyToX68KeyTableIndex(f1.keyCode))
+special.pressHostKey(left.keyCode, index: special.getMacKeyToX68KeyTableIndex(left.keyCode))
 special.currentInputMode = .joycard
 special.keyUp(with: f1)
 special.keyUp(with: left)

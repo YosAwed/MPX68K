@@ -110,33 +110,8 @@
 		B11CE0010000000000000008 /* Credits.rtf in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000007 /* Credits.rtf */; };
 		B11CE001000000000000000A /* readme.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000009 /* readme.txt */; };
 		B11CE001000000000000000C /* MODIFICATIONS.md in Resources */ = {isa = PBXBuildFile; fileRef = B11CE001000000000000000B /* MODIFICATIONS.md */; };
-		B11CE0010000000000000010 /* GPL-2.0.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE001000000000000000F /* GPL-2.0.txt */; };
 		B11CE0010000000000000014 /* THIRD_PARTY_NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */; };
 /* End PBXBuildFile section */
-
-/* Begin PBXContainerItemProxy section */
-		073F76FF24323763005B1F18 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 073F76FB24323762005B1F18 /* c68k.xcodeproj */;
-			proxyType = 2;
-			remoteGlobalIDString = 073F76F124323762005B1F18;
-			remoteInfo = c68k;
-		};
-		07E2E67A24324319007EFB06 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 073F76FB24323762005B1F18 /* c68k.xcodeproj */;
-			proxyType = 2;
-			remoteGlobalIDString = 07E2E67824324103007EFB06;
-			remoteInfo = c68k_mac;
-		};
-		53685FBB2F2B8F1E00A86652 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 073F76FB24323762005B1F18 /* c68k.xcodeproj */;
-			proxyType = 1;
-			remoteGlobalIDString = 07E2E65D24324103007EFB06;
-			remoteInfo = c68k_mac;
-		};
-/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		073F76E42431F438005B1F18 /* GameScene.sks */ = {isa = PBXFileReference; lastKnownFileType = file.sks; path = GameScene.sks; sourceTree = "<group>"; };
@@ -149,7 +124,6 @@
 		B11CE001000000000000000F /* GPL-2.0.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "GPL-2.0.txt"; sourceTree = "<group>"; };
 		B11CE0010000000000000013 /* THIRD_PARTY_NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "THIRD_PARTY_NOTICES.txt"; sourceTree = "<group>"; };
 		B11CE0010000000000000011 /* kero_src.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = kero_src.txt; sourceTree = "<group>"; };
-		073F76FB24323762005B1F18 /* c68k.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = c68k.xcodeproj; path = c68k/c68k.xcodeproj; sourceTree = "<group>"; };
 		0758DC57243EFCE60097E86C /* ConfigScene.sks */ = {isa = PBXFileReference; lastKnownFileType = file.sks; path = ConfigScene.sks; sourceTree = "<group>"; };
 		0758DC5D243EFD830097E86C /* ConfigScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigScene.swift; sourceTree = "<group>"; };
 		0758DD5924401BA10097E86C /* HDDIcon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = HDDIcon.png; sourceTree = "<group>"; };
@@ -329,15 +303,6 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		073F76FC24323762005B1F18 /* Products */ = {
-			isa = PBXGroup;
-			children = (
-				073F770024323763005B1F18 /* libc68k.a */,
-				07E2E67B24324319007EFB06 /* libc68k_mac_DEBUG.a */,
-			);
-			name = Products;
-			sourceTree = "<group>";
-		};
 		0764421C24333257006E5208 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -355,7 +320,6 @@
 		07F8639C242F93E800CBB224 = {
 			isa = PBXGroup;
 			children = (
-				073F76FB24323762005B1F18 /* c68k.xcodeproj */,
 				07F863A1242F93E800CBB224 /* X68000 Shared */,
 				07F863BD242F93EA00CBB224 /* X68000 macOS */,
 				B11CE0010000000000000001 /* LICENSE */,
@@ -683,35 +647,12 @@
 			preferredProjectObjectVersion = 90;
 			productRefGroup = 07F863AB242F93EA00CBB224 /* Products */;
 			projectDirPath = "";
-			projectReferences = (
-				{
-					ProductGroup = 073F76FC24323762005B1F18 /* Products */;
-					ProjectRef = 073F76FB24323762005B1F18 /* c68k.xcodeproj */;
-				},
-			);
 			projectRoot = "";
 			targets = (
 				07F863BB242F93EA00CBB224 /* X68000 macOS */,
 			);
 		};
 /* End PBXProject section */
-
-/* Begin PBXReferenceProxy section */
-		073F770024323763005B1F18 /* libc68k.a */ = {
-			isa = PBXReferenceProxy;
-			fileType = archive.ar;
-			path = libc68k.a;
-			remoteRef = 073F76FF24323763005B1F18 /* PBXContainerItemProxy */;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
-		07E2E67B24324319007EFB06 /* libc68k_mac_DEBUG.a */ = {
-			isa = PBXReferenceProxy;
-			fileType = archive.ar;
-			path = libc68k_mac_DEBUG.a;
-			remoteRef = 07E2E67A24324319007EFB06 /* PBXContainerItemProxy */;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
-/* End PBXReferenceProxy section */
 
 /* Begin PBXResourcesBuildPhase section */
 		07F863BA242F93EA00CBB224 /* Resources */ = {
@@ -735,7 +676,6 @@
 				B11CE0010000000000000008 /* Credits.rtf in Resources */,
 				B11CE001000000000000000A /* readme.txt in Resources */,
 				B11CE001000000000000000C /* MODIFICATIONS.md in Resources */,
-				B11CE0010000000000000010 /* GPL-2.0.txt in Resources */,
 				B11CE0010000000000000014 /* THIRD_PARTY_NOTICES.txt in Resources */,
 			);
 		};
@@ -833,14 +773,6 @@
 			);
 		};
 /* End PBXSourcesBuildPhase section */
-
-/* Begin PBXTargetDependency section */
-		53685FBC2F2B8F1E00A86652 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			name = c68k_mac;
-			targetProxy = 53685FBB2F2B8F1E00A86652 /* PBXContainerItemProxy */;
-		};
-/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		07F863C2242F93EA00CBB224 /* Main.storyboard */ = {
@@ -1012,7 +944,6 @@
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
-					"$(PROJECT_DIR)/c68k/build/Debug",
 					"$(BUILT_PRODUCTS_DIR)",
 					"$(BUILD_DIR)/Debug",
 				);
@@ -1063,7 +994,6 @@
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
-					"$(PROJECT_DIR)/c68k/build/Release",
 					"$(BUILT_PRODUCTS_DIR)",
 					"$(BUILD_DIR)/Release",
 				);

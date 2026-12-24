@@ -102,28 +102,3 @@ mpx68000_fault.h にまとめた。バスエラー（ベクタ 2）は別の処�
 開始時 T ビットが立ったベクトルはなく、別途 NOP でベクタ 9 と保存 SR・PC を確認した。
 状態比較は PC 下位 24 ビットとテスト指定の RAM を対象に含み、サイクル数は別集計する。
 テストデータはエミュレータ生成のため、実機との一致率を示すものではない。
-
-## クラウド Astra Ultra への検証引き継ぎ
-
-クラウドでは未実施。指定モデルが使えない場合は代替せず、未実施項目を報告する。
-同一の [SingleStepTests/680x0](https://github.com/SingleStepTests/680x0) のリビジョンを
-使用し、SST に 68000/v1 の絶対パスを設定する。リポジトリ直下で実行する。
-
-```sh
-make -C tests/core run
-make -C tests/core musashi
-make -C tests/core singlestep SST="$SST"
-make -C tests/core musashi-singlestep SST="$SST"
-```
-
-1. 既存テストと Musashi の 4 テストで失敗、サニタイザの報告、停止を確認する。
-   特に MOVEC、MOVE from CCR、BKPT とベクタ 4 の保存 PC、バスエラー後の書き込み抑止、
-   DMA のエラー分離を確認する。
-2. SingleStepTests の総数と入力エラーを確認し、命令別にレジスタ、CCR、PC、RAM、
-   サイクル数を比較する。アドレスエラーとトレースは別集計。差が出たファイルは
-   両実行ファイルに -v を付けて個別に比較し、C68K が正解だったケースの退行を抽出する。
-   総不一致数の減少だけでは合格としない。
-3. macOS 環境が利用できれば Debug と Release をビルドする。利用許諾のある素材で
-   XEiJ IPLROM 1.6 の MPU 判定、Human68k 3.02、FDD、SASI、SCSI、
-   instructiontest.x の easy/hard、未接続 MIDI ボード検出、割り込み、音声同期、
-   モニタのステップ実行を確認する。ROM やディスクイメージはコミットしない。
