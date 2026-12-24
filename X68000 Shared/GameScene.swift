@@ -174,6 +174,21 @@ class GameScene: SKScene {
     // Superimpose (background video)
     private let superManager = SuperimposeManager()
     
+    // Exactly 4:3. GameScene.sks rounds the width to 1366, which makes a 768-dot
+    // line 2.668 pixels per dot instead of 8/3 in the default window. That error
+    // adds up across the line, so nearest-neighbour sampling changes phase partway
+    // and a 1-dot dither visibly changes colour there.
+    private static let displaySceneSize = CGSize(width: 4096.0 / 3.0, height: 1024.0)
+
+    // Sub-pixel offset of the emulator sprite, in scene units. At 1.5 pixels per
+    // dot (e.g. portrait in the default window) some pixel centres fall exactly on
+    // dot boundaries, where rounding noise picks the dot; this moves them off.
+    // It must stay below half an output pixel, or the left and bottom edges lose
+    // a line of pixels. 0.1 of 1024 units reaches that at a picture height of about
+    // 5120 pixels; 8K (4320) is fine. A black bar beside the picture may still be
+    // 1 pixel wider when its size is fractional.
+    private static let screenSpritePosition = CGPoint(x: 0.1, y: 0.1)
+
     class func newGameScene() -> GameScene {
         
         func buttonHandler() -> GCControllerButtonValueChangedHandler {
@@ -187,6 +202,7 @@ class GameScene: SKScene {
             abort()
         }
         
+        scene.size = displaySceneSize
         scene.scaleMode = .aspectFit
         scene.backgroundColor = .black
         return scene
@@ -1109,8 +1125,8 @@ class GameScene: SKScene {
         spr.yScale = scaleY
         spr.zRotation = currentRotation.angle
         
-        // 回転時の位置調整（中央に配置）
-        spr.position = CGPoint(x: 0, y: 0)
+        // 回転時の位置調整（ほぼ中央に配置）
+        spr.position = Self.screenSpritePosition
         
         infoLog("Applied rotation: \(currentRotation.displayName), scale: \(scaleX)x\(scaleY), scene: \(sceneSize)", category: .ui)
     }
@@ -1141,7 +1157,7 @@ class GameScene: SKScene {
         spr.xScale = scaleX
         spr.yScale = scaleY
         spr.zRotation = currentRotation.angle
-        spr.position = CGPoint(x: 0, y: 0)
+        spr.position = Self.screenSpritePosition
     }
     
     #if os(macOS)
