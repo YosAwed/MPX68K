@@ -1,5 +1,6 @@
 #ifdef  __cplusplus
 #include <atomic>
+#include <mutex>
 
 extern "C" {
 #endif
@@ -2202,6 +2203,11 @@ void WinX68k_UpdateSASIRamSize(void) {
 #ifdef __cplusplus
 }
 static std::atomic<int> g_monitor_paused(0);
+// Serializes monitor memory access (GUI monitor: main thread) with monitor
+// stepping (socket thread). The CPU core's bus error state is process-wide, so
+// a monitor access during a step would otherwise fault the guest instruction.
+// Normal emulation runs on the main thread and does not take this lock.
+static std::mutex g_monitor_access_mutex;
 static pthread_mutex_t g_monitor_pause_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_monitor_pause_cond = PTHREAD_COND_INITIALIZER;
 static int g_monitor_pause_requested = 0;
@@ -2274,26 +2280,32 @@ int X68000_Monitor_IsPaused(void) {
 }
 
 unsigned char X68000_Monitor_ReadB(unsigned int addr) {
+    std::lock_guard<std::mutex> lock(g_monitor_access_mutex);
     return cpu_readmem24(addr & 0x00ffffffu);
 }
 
 unsigned short X68000_Monitor_ReadW(unsigned int addr) {
+    std::lock_guard<std::mutex> lock(g_monitor_access_mutex);
     return cpu_readmem24_word(addr & 0x00ffffffu);
 }
 
 unsigned int X68000_Monitor_ReadD(unsigned int addr) {
+    std::lock_guard<std::mutex> lock(g_monitor_access_mutex);
     return cpu_readmem24_dword(addr & 0x00ffffffu);
 }
 
 void X68000_Monitor_WriteB(unsigned int addr, unsigned char val) {
+    std::lock_guard<std::mutex> lock(g_monitor_access_mutex);
     cpu_writemem24(addr & 0x00ffffffu, val);
 }
 
 void X68000_Monitor_WriteW(unsigned int addr, unsigned short val) {
+    std::lock_guard<std::mutex> lock(g_monitor_access_mutex);
     cpu_writemem24_word(addr & 0x00ffffffu, val);
 }
 
 void X68000_Monitor_WriteD(unsigned int addr, unsigned int val) {
+    std::lock_guard<std::mutex> lock(g_monitor_access_mutex);
     cpu_writemem24_dword(addr & 0x00ffffffu, val);
 }
 
@@ -2942,6 +2954,7 @@ static int ms_parse_long_range(const char* text, long minimum, long maximum, lon
 
 #if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 static void ms_step_cpu_instruction(void) {
+    std::lock_guard<std::mutex> lock(g_monitor_access_mutex);
     // A one-cycle budget retires one instruction because every 68000
     // instruction consumes more than one cycle. Timers intentionally do not
     // advance while the monitor owns the paused CPU.
@@ -3051,7 +3064,7 @@ static void ms_handle(int fd) {
             char out[160];
             for (long i = 0; i < count; ++i) {
                 unsigned int pc = m68000_get_reg(M68K_PC) & 0x00ffffffU;
-                unsigned int opcode = cpu_readmem24_word(pc);
+                unsigned int opcode = X68000_Monitor_ReadW(pc);
                 if (strcmp(cmd,"TRACER")==0) {
                     snprintf(out, sizeof(out),
                              "%06X %04X D0=%08X D1=%08X A0=%08X A1=%08X\n",

@@ -966,8 +966,9 @@ void m68k_set_cpu_type(unsigned int cpu_type)
 
 /* MPX68K: defer device faults until the end of the instruction, as in
  * C68K. Never jump out of a device callback or a monitor/DMA access.
- * Plain globals match m68ki_cpu (single emulation thread) and avoid
- * per-instruction macOS TLS lookup overhead. */
+ * Plain globals, like m68ki_cpu, avoid a TLS lookup per instruction. Only one
+ * thread may execute or access guest memory at a time; the monitors ensure
+ * that with g_monitor_access_mutex (winx68k.cpp). */
 static int executing_instruction;
 unsigned int m68000_fault_status;
 static unsigned int fault_addr;
