@@ -50,8 +50,10 @@ provenance of the third-party code vendored in this repository.
 
 ## C68K — M68000 CPU emulator
 
-- **Location**: `X68000 Shared/px68k/m68000/c68k/` (built as a static
-  library via `c68k/c68k.xcodeproj`)
+- **Location**: `X68000 Shared/px68k/m68000/c68k/` (also built as a
+  static library via `c68k/c68k.xcodeproj`)
+- **Use**: Reference core for the host tests. The application has not
+  included it since version 5.0, when Musashi replaced it.
 - **Author**: Copyright 2003–2004 Stephane Dallongeville
 - **License**: GNU General Public License, version 2 or later. The license
   notice in the source files states the files are part of **Yabause**, the

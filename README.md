@@ -606,7 +606,7 @@ See [LICENSE](LICENSE) for the license summary and [ATTRIBUTION.md](ATTRIBUTION.
 
 - **px68k** (hissorii/px68k) — upstream emulator core, derived from WinX68k by Kenjo (けろぴー). WinX68k terms: `LICENSES/kero_src.txt`.
 - **[Musashi](https://github.com/kstenerud/Musashi)** — MC68000 CPU core by Karl Stenerud, MIT, modified for MPX68K. It includes **SoftFloat** 2b by John R. Hauser. Notices and license texts are in `LICENSES/THIRD_PARTY_NOTICES.txt`.
-- **C68K** by Stephane Dallongeville — MC68000 CPU emulator, GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`).
+- **C68K** by Stephane Dallongeville — MC68000 CPU emulator, GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`). Used only as a reference core in the host tests; not included in the app since 5.0.
 - **fmgen** — FM/PSG sound implementation. Copyright (C) cisc 1998, 2003. Modified for px68k / MPX68K; see the [original terms (Japanese, EUC-JP)](X68000%20Shared/px68k/fmgen/readme.txt) and the [list of changes](X68000%20Shared/px68k/fmgen/MODIFICATIONS.md).
 - **FUK.java** from XEiJ+t by TNB製作所 — FLOPPY Ukun support, ported to C (`X68000 Shared/px68k/x68k/fuk.c`) with the author's permission.
 - **d68k**, **BSD host and file I/O code**, and **AnalogJoystick** — notices and license texts are in `LICENSES/THIRD_PARTY_NOTICES.txt`.
