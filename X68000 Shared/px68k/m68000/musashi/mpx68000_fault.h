@@ -37,10 +37,10 @@ static inline int mpx_fault_clocks(uint op)
     if ((op & 0xfb80) == 0x4880) /* MOVEM register mask */
         return 4 + ((ea >> 3) == 4 ? 0 : mpx_ea_clocks(ea));
     if ((op & 0xf138) == 0xb108) /* CMPM */
-        return (REG_DA_SAVE[8 + (ea & 7)] & 1) ? 0 : transfer;
+        return (REG_A[ea & 7] & 1) ? 0 : transfer;
     if ((group == 9 || group == 13) && (op & 0x138) == 0x108 &&
         (op & 0xc0) != 0xc0) /* SUBX / ADDX */
-        return 2 + ((REG_DA_SAVE[8 + (ea & 7)] & 1) ? 0 : transfer);
+        return 2 + ((REG_A[ea & 7] & 1) ? 0 : transfer);
 
     if ((group == 2 || group == 3) && m68ki_aerr_write_mode == MODE_WRITE) {
         /* MOVE has already read its source. A memory-to-absolute-long

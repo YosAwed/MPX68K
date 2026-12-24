@@ -2,7 +2,7 @@
 
 	m68000.c
 
-	M68000 CPU¥¤¥ó¥¿¥Õ¥§¡¼¥¹´Ø¿ô
+	M68000 CPUã‚¤ãƒ³ã‚¿ãƒ•ã‚§ãƒ¼ã‚¹é–¢æ•°
 
 ******************************************************************************/
 
@@ -17,7 +17,7 @@
 #include "c68k/c68k.h"
 #endif /* HAVE_C68K */
 
-// MAME¸ß´¹¤Î¥ì¥¸¥¹¥¿ÈÖ¹æ (°ìÉôÌ¤ÂĞ±ş)
+// MAMEäº’æ›ã®ãƒ¬ã‚¸ã‚¹ã‚¿ç•ªå· (ä¸€éƒ¨æœªå¯¾å¿œ)
 enum
 {
 	/* NOTE: M68K_SP fetches the current SP, be it USP, ISP, or MSP */
@@ -28,8 +28,16 @@ enum
 };
 
 #if defined(HAVE_MUSASHI)
+extern unsigned int m68000_fault_status;
 void m68000_bus_error(UINT32 addr, int write);
-int m68000_bus_error_pending(void);
+static inline int m68000_bus_error_pending(void)
+{
+#if defined(__GNUC__)
+	return (int)__builtin_expect(m68000_fault_status != 0, 0);
+#else
+	return m68000_fault_status != 0;
+#endif
+}
 #endif
 
 void m68000_init(void);

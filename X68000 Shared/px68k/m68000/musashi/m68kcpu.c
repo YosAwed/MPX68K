@@ -965,28 +965,26 @@ void m68k_set_cpu_type(unsigned int cpu_type)
 }
 
 /* MPX68K: defer device faults until the end of the instruction, as in
- * C68K. Never jump out of a device callback or a monitor/DMA access. */
-static _Thread_local int executing_instruction;
-static _Thread_local unsigned int fault_status, fault_addr;
+ * C68K. Never jump out of a device callback or a monitor/DMA access.
+ * Plain globals match m68ki_cpu (single emulation thread) and avoid
+ * per-instruction macOS TLS lookup overhead. */
+static int executing_instruction;
+unsigned int m68000_fault_status;
+static unsigned int fault_addr;
 
 void m68000_bus_error(unsigned int addr, int write)
 {
-    if (executing_instruction && !fault_status) {
+    if (executing_instruction && !m68000_fault_status) {
         fault_addr = addr;
-        fault_status = (write ? 0 : MODE_READ) | FLAG_S | FUNCTION_CODE_USER_DATA;
+        m68000_fault_status = (write ? 0 : MODE_READ) | FLAG_S | FUNCTION_CODE_USER_DATA;
     }
-}
-
-int m68000_bus_error_pending(void)
-{
-    return fault_status != 0;
 }
 
 static void take_device_bus_error(void)
 {
     unsigned int sr = m68ki_init_exception();
-    unsigned int status = (REG_IR & 0xffe0) | fault_status;
-    fault_status = 0;
+    unsigned int status = (REG_IR & 0xffe0) | m68000_fault_status;
+    m68000_fault_status = 0;
     m68ki_push_32(REG_PC);
     m68ki_push_16(sr);
     m68ki_push_16(REG_IR);
@@ -1001,7 +999,7 @@ static void take_device_bus_error(void)
 int mpx_abort_instruction(void)
 {
     executing_instruction = 0;
-    if (!fault_status) return 0;
+    if (!m68000_fault_status) return 0;
     take_device_bus_error();
     return 1;
 }
@@ -1028,7 +1026,7 @@ int m68k_execute(int num_cycles)
 	 * stack frame faults on an odd SSP, and the trap left by the previous
 	 * call points into a stack frame that has already returned. */
 	executing_instruction = 0;
-	fault_status = 0;
+	m68000_fault_status = 0;
 	/* Return point if we had an address error */
 	m68ki_set_address_error_trap(); /* auto-disable (see m68kcpu.h) */
 
@@ -1043,7 +1041,6 @@ int m68k_execute(int num_cycles)
 		/* Main loop.  Keep going until we run out of clock cycles */
 		do
 		{
-			int i;
 			/* Set tracing accodring to T1. (T0 is done inside instruction) */
 			m68ki_trace_t1(); /* auto-disable (see m68kcpu.h) */
 
@@ -1056,26 +1053,21 @@ int m68k_execute(int num_cycles)
 			/* Record previous program counter */
 			REG_PPC = REG_PC;
 
-			/* Record previous D/A register state (in case of bus error) */
-			for (i = 15; i >= 0; i--){
-				REG_DA_SAVE[i] = REG_DA[i];
-			}
-
 			/* Read an instruction and call its handler */
 			executing_instruction = 1;
 			REG_IR = m68ki_read_imm_16();
-			if (!fault_status)
-                m68ki_instruction_jump_table[REG_IR]();
-            /* An odd branch or return target faults on the first refill,
-             * before the trace exception or the next execution slice. */
-            if (!fault_status) {
-                m68ki_check_address_error(REG_PC, MODE_READ, FLAG_S | FUNCTION_CODE_USER_PROGRAM);
-            }
-            executing_instruction = 0;
-            if (fault_status) {
-                take_device_bus_error();
-                continue;
-            }
+			if (__builtin_expect(!m68000_fault_status, 1))
+				m68ki_instruction_jump_table[REG_IR]();
+			/* An odd branch or return target faults on the first refill,
+			 * before the trace exception or the next execution slice. */
+			if (__builtin_expect(!m68000_fault_status, 1)) {
+				m68ki_check_address_error(REG_PC, MODE_READ, FLAG_S | FUNCTION_CODE_USER_PROGRAM);
+			}
+			executing_instruction = 0;
+			if (__builtin_expect(m68000_fault_status != 0, 0)) {
+				take_device_bus_error();
+				continue;
+			}
 			USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
 
 			/* Trace m68k_exception, if necessary */
