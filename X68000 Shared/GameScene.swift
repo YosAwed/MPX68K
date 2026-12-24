@@ -184,7 +184,9 @@ class GameScene: SKScene {
     // dot (e.g. portrait in the default window) some pixel centres fall exactly on
     // dot boundaries, where rounding noise picks the dot; this moves them off.
     // It must stay below half an output pixel, or the left and bottom edges lose
-    // a line of pixels: 0.1 of 1024 units is enough for views up to 5120 pixels high.
+    // a line of pixels. 0.1 of 1024 units reaches that at a picture height of about
+    // 5120 pixels; 8K (4320) is fine. A black bar beside the picture may still be
+    // 1 pixel wider when its size is fractional.
     private static let screenSpritePosition = CGPoint(x: 0.1, y: 0.1)
 
     class func newGameScene() -> GameScene {
