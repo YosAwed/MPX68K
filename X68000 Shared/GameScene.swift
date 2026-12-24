@@ -183,7 +183,9 @@ class GameScene: SKScene {
     // Sub-pixel offset of the emulator sprite, in scene units. At 1.5 pixels per
     // dot (e.g. portrait in the default window) some pixel centres fall exactly on
     // dot boundaries, where rounding noise picks the dot; this moves them off.
-    private static let screenSpritePosition = CGPoint(x: 0.2, y: 0.2)
+    // It must stay below half an output pixel, or the left and bottom edges lose
+    // a line of pixels: 0.1 of 1024 units is enough for views up to 5120 pixels high.
+    private static let screenSpritePosition = CGPoint(x: 0.1, y: 0.1)
 
     class func newGameScene() -> GameScene {
         
