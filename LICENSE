@@ -8,7 +8,7 @@ terms. See ATTRIBUTION.md for the full provenance of each component.
 
 | Component | Location | Author(s) | License |
 |-----------|----------|-----------|---------|
-| C68K (M68000 CPU core) | `X68000 Shared/px68k/m68000/c68k/` | Stephane Dallongeville (as distributed with Yabause) | GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`) |
+| C68K (M68000 CPU core; source only, not in the app) | `X68000 Shared/px68k/m68000/c68k/` | Stephane Dallongeville (as distributed with Yabause) | GPL-2.0-or-later (see `LICENSES/GPL-2.0.txt`) |
 | Musashi (MC68000 CPU core of the macOS app) | `X68000 Shared/px68k/m68000/musashi/` | Karl Stenerud; FPU code by R. Belmont | MIT. Full text is in `LICENSES/THIRD_PARTY_NOTICES.txt`. |
 | SoftFloat 2b (bundled with Musashi) | `X68000 Shared/px68k/m68000/musashi/softfloat/` | John R. Hauser | SoftFloat 2b terms: derivative works must be marked as such and keep the notice; users take responsibility for losses and indemnify the author and ICSI. Full text is in `LICENSES/THIRD_PARTY_NOTICES.txt`. |
 | WinX68k / px68k emulator core | `X68000 Shared/px68k/` | Kenjo (けろぴー / WinX68k); hissorii (px68k) | WinX68k source terms in `LICENSES/kero_src.txt` (Shift-JIS). The same unmodified file is also at `X68000 Shared/px68k/doc/kero_src.txt`. |
@@ -22,12 +22,18 @@ terms. See ATTRIBUTION.md for the full provenance of each component.
 
 ## Note on the combined work
 
-Because the application statically links the C68K CPU core, which is
-licensed under the GNU General Public License version 2 or later, binary
-distributions of MPX68K must comply with the GPL: the corresponding source
-code must be made available, and the combined work is distributed under
-GPL-compatible terms. The full text of the GPL-2.0 is provided in
-`LICENSES/GPL-2.0.txt`.
+Since version 5.0 the application contains no GPL-licensed component. Its
+binary distributions must still meet the terms of every component they
+contain. In particular, the WinX68k terms allow reuse only for
+non-commercial purposes, and fmgen may be distributed only as free software
+unless cisc has given prior consent.
+
+C68K, licensed under the GNU General Public License version 2 or later, is
+kept in the source repository as a reference core for the host tests. The
+application neither compiles nor links it. The GPL applies to C68K and to
+test programs built with it, and its full text is in
+`LICENSES/GPL-2.0.txt`. Versions up to 4.10 included C68K and, since the
+internal SC-55 was added, Nuked SC-55, so the GPL applies to those binaries.
 
 This file is a good-faith summary by the maintainers. If you are an
 upstream author and believe a component is misattributed or mislicensed
