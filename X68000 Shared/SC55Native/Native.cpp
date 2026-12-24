@@ -13,7 +13,8 @@ using namespace x68sc;
 // one period of the timer, and every update then covers several periods. The
 // durations are averages, in samples at 32 kHz.
 struct Timing {
-    float tick = 256.4f;               // 8 ms
+    double tick = 256.4f, firstTick = 256.4f;
+    unsigned firstRead = 0;
     float byte = 5.1f;                 // Receiving one byte
     float noteOn = 9.3f, noteOff = 1.5f; // Taking up a note message
     float note = 8.2f, partial = 30, filter = 12; // Preparing a note
@@ -26,11 +27,20 @@ struct Timing {
     float command = 12, pair = 6;      // From reading the ramps to new commands
 
     Timing() = default;
-    Timing(double rate, double processor) {
-        tick *= float(rate / 32000);
+    explicit Timing(const Tables &tables) {
+        const double rate = tables.rate(), processor = tables.latency();
+        tick = firstTick = 256.4f * float(rate / 32000);
         for (float *x : {&byte, &noteOn, &noteOff, &note, &partial, &filter, &keyOn, &keyOnPartial, &mute, &mono, &legato, &reset, &voice, &round,
                          &latency, &command, &pair})
             *x *= float(rate * processor / 32000);
+        if (tables.isMk1()) {
+            // Pitch transitions after the reference host's four-second
+            // startup give the timer period and its phase at the first block.
+            tick = 256.4096;
+            firstTick = 58;
+            // Ticks counted before the key-on must not cut the initial ramps short.
+            firstRead = unsigned(round + voice);
+        }
     }
 };
 constexpr double hostRate = 64000;
@@ -44,6 +54,8 @@ struct Voice {
     uint8_t layer = 0;
     unsigned muteIn = 0, startIn = 0;
     unsigned commandsIn = 0; // New ramp commands are waiting
+    unsigned settleIn = 0;   // Let the initial ramps run before the first read
+    unsigned tickLead = 0;   // Timer window before key-on, in chip samples
     unsigned ticks = 0;      // Periods of the timer since the last update
     bool used = false;       // Owned by a note
     bool waiting = false;    // Allocated, but not prepared yet
@@ -138,6 +150,7 @@ struct Synth {
     unsigned status = 0, first = 0;
     bool pending = false;
     unsigned clock = 0, frame = 0;
+    uint32_t scheduling = 1;
     float busy = 0;            // Until the processor takes up its next task
     float interrupted = 0;     // Rest of a voice update that made way for MIDI
     bool updating = false;
@@ -146,7 +159,7 @@ struct Synth {
     size_t queueRead = 0, queueReceived = 0, queueWrite = 0;
     Timing timing;
     Resampler resampler;
-    float tickIn = 0;
+    double tickIn = 0;
     Stereo held;
     float reverbSend = 0, chorusSend = 0;
 
@@ -159,13 +172,14 @@ struct Synth {
     void reset() {
         voices = {};
         randomState = 1;
+        scheduling = 1;
         effects.reset(control);
         output = {};
         clock = frame = 0;
         busy = interrupted = 0;
         updating = false;
         turn = 0;
-        tickIn = timing.tick;
+        tickIn = timing.firstTick;
         resampler.reset();
         held = {};
         reverbSend = chorusSend = 0;
@@ -498,6 +512,7 @@ struct Synth {
             v.waiting = v.used = true;
             v.finished = false;
             v.commandsIn = v.ticks = 0;
+            v.settleIn = 0;
             v.keyUp = v.sostenuto = v.repeated = false;
             v.acceptsOff = !edit.rhythm || (drum.flags & 1);
             v.age = age;
@@ -868,8 +883,10 @@ struct Synth {
         if (first == voices.end()) return false;
         const uint64_t age = first->age;
         float work = timing.note, delay = timing.keyOn;
+        unsigned count = 0;
         for (const auto &v : voices) {
             if (!v.used || v.age != age) continue;
+            ++count;
             const float partial = timing.partial + (v.control.bypass ? 0 : timing.filter);
             work += partial;
             delay += partial + timing.keyOnPartial;
@@ -878,6 +895,30 @@ struct Synth {
             if (!v.used || v.age != age) continue;
             v.waiting = false;
             v.startIn = unsigned(delay - timing.keyOnPartial + v.wait);
+            // With a single partial there is no partner setup to overlap
+            // the initial filter ramp. Keep the pair on one update schedule.
+            const bool filtered = count == 1 && tables.isMk1() && !v.control.bypass;
+            v.settleIn = timing.firstRead + (filtered ? unsigned(timing.filter + timing.latency) : 0);
+            v.tickLead = control.model() == Model::mk1 ? unsigned(timing.partial + timing.keyOn) : 0;
+            // An instantaneous pitch attack has already reached its target
+            // during setup. Count a timer event during filter setup toward
+            // the following pitch segment, even before the chip starts.
+            if (filtered && v.control.pitchPhase.done() && v.control.toPitch != v.control.fromPitch)
+                v.tickLead += unsigned(timing.filter);
+            // In the reference, the first update after the key-on varies from
+            // note to note with the state of its processor, which is not
+            // modelled. Draw it at random where it is audible. The odds are
+            // fitted to repeated notes, independently of the voice RNG.
+            if (filtered) {
+                scheduling = scheduling * 1664525u + 1013904223u;
+                const unsigned slot = scheduling >> 28;
+                if (v.control.pitchPhase.done() && v.control.toPitch != v.control.fromPitch &&
+                    v.control.fromCutoff == v.control.toCutoff) {
+                    if (!slot) v.settleIn = 208; // A pitch segment starts late
+                } else if (v.control.filterPhase.done() && v.control.fromCutoff != v.control.toCutoff && slot < 2) {
+                    v.settleIn -= unsigned(timing.latency);
+                }
+            }
         }
         busy += work;
         return true;
@@ -888,9 +929,9 @@ struct Synth {
         for (size_t n = 0; n < polyphony; ++n) {
             const size_t i = turn;
             turn = (turn + 1) % polyphony;
-            if (!turn) busy += voices[i].ticks ? timing.round : 0;
             Voice &v = voices[i];
-            if (!v.sounding() || !v.ticks) continue;
+            if (!turn && v.ticks && !v.settleIn) busy += timing.round;
+            if (!v.sounding() || !v.ticks || v.settleIn) continue;
             Voice *pair[2]{};
             unsigned count = 0;
             for (auto &x : voices)
@@ -917,7 +958,12 @@ struct Synth {
     Stereo sample() {
         if ((tickIn -= 1) <= 0) {
             tickIn += timing.tick;
-            for (auto &v : voices) if (v.sounding()) ++v.ticks;
+            // Approximate the mk1 envelope start by the last partial's
+            // preparation and key-on time. A tick inside this window is
+            // pending until begin(). Earlier setup and mono delays don't count.
+            for (auto &v : voices) {
+                if (v.used && !v.waiting && v.startIn <= v.tickLead) ++v.ticks;
+            }
             effects.tick(control);
             if (busy <= 0) busy += timing.latency;
         }
@@ -934,7 +980,11 @@ struct Synth {
                 if (v.fading) v.chip.volume.command(0x00b4);
                 else v.chip.envelope.command(0x00b6);
             }
-            if (v.startIn && !--v.startIn) { v.muteIn = 0; v.begin(waves); }
+            if (!v.startIn && v.settleIn) --v.settleIn;
+            if (v.startIn && !--v.startIn) {
+                v.muteIn = 0;
+                v.begin(waves);
+            }
             if (!v.chip.running) continue;
             if (v.commandsIn && !--v.commandsIn) { v.latch(); v.issue(); }
             const bool before = v.chip.passed;
@@ -965,8 +1015,9 @@ struct Synth {
 
     // The converter holds each sample of the chip for two frames.
     Stereo next() {
-        if (!(frame++ & 1)) held = sample();
-        return output.process(held);
+        const bool second = frame++ & 1;
+        if (!second) held = sample();
+        return control.model() == Model::mk1 ? output.processMk1(held, second) : output.process(held);
     }
     Stereo render() {
         return resampler.active() ? resampler.next([this] { return next(); }) : next();
@@ -981,7 +1032,7 @@ bool X68Native_Load(const uint8_t *cpu, size_t cpuSize, const uint8_t *control, 
     auto next = std::make_unique<Synth>();
     if (!next->tables.load(cpu, cpuSize) || !next->control.load(control, size) ||
         !next->waves.load(a, b, c, bytes, next->control.model())) return false;
-    next->timing = Timing(next->tables.rate(), next->tables.latency());
+    next->timing = Timing(next->tables);
     next->resampler = Resampler(2 * next->tables.rate() / hostRate);
     next->polyphony = next->control.model() == Model::mk2 ? 28 : 24;
     if (!next->trigger(0, 60, 100)) return false;

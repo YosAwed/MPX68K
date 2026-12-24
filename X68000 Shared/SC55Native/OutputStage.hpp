@@ -5,14 +5,23 @@
 namespace x68sc {
 
 // Converter and output coupling at twice the rate of the sound chip. The
-// converter holds each sample for two frames.
+// chip holds each sample for two frames, but the mk1 converter can
+// quantize the two halves differently.
 class OutputStage {
     double left = 0, right = 0;
 
+    uint32_t seed = 1;
+    float bias = 0;
+    float randomUnit() {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) * (1.f / 16777216);
+    }
+
     // The mix has a resolution of 14 bits and a small positive offset.
-    static float convert(float x) {
+    static float convert(float x, float shift) {
         constexpr float offset = 1.f / 64, step = 16384;
-        const float y = std::floor((x + offset) * step) / step;
+        const float units = (x + offset) * step;
+        const float y = std::floor(units + shift) / step;
         return std::max(-1.f, std::min(1 - 1 / step, y));
     }
     static float couple(float x, double &dc) {
@@ -24,8 +33,25 @@ class OutputStage {
 
 public:
     OutputStage() { left = right = 1.0 / 64; }
-    Stereo process(Stereo mix) {
-        return {couple(convert(mix.left), left), couple(convert(mix.right), right)};
+    Stereo process(Stereo mix, float shift = 0) {
+        return {couple(convert(mix.left, shift), left), couple(convert(mix.right, shift), right)};
+    }
+
+    Stereo processMk1(Stereo mix, bool second) {
+        // Approximate the dry v1.21 captures, in converter steps. The
+        // second frame is typically unchanged or one step higher and
+        // occasionally two steps higher. Mean rise = .05 + 1.2/3 = .45.
+        // Centre the pair around half a step for rounding to nearest.
+        // With floor(), a zero mean shift biases quiet signals down.
+        // Share the shift across channels independently of the voice RNG.
+        const float u = randomUnit();
+        if (!second) bias = (u - 0.5f) * 1.025f + (0.5f - 0.225f);
+        else bias += 0.05f + u * u * 1.2f;
+        // Bypass both noise and truncation for either sign of a tiny tail.
+        const auto quantize = [this](float x) {
+            return std::fabs(x) * 16384 < 1.f / 64 ? convert(0, 0) : convert(x, bias);
+        };
+        return {couple(quantize(mix.left), left), couple(quantize(mix.right), right)};
     }
 };
 

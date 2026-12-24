@@ -125,9 +125,9 @@ struct LFO {
                 nowPitch = pitch;
             }
         }
-        const unsigned advance = unsigned(clamp(int(t.lfoRate(rate)) + speed, 0, 0x28f6)) * ticks;
-        const bool wrapped = phase + (shape < 8 ? advance : 2 * advance) > 0xffff;
-        phase = (phase + (shape < 8 ? advance : 2 * advance)) & 0xffff;
+        const unsigned step = unsigned(clamp(int(t.lfoRate(rate)) + speed, 0, 0x28f6));
+        const uint64_t position = phase + uint64_t(step) * ticks * (shape < 8 ? 1 : 2);
+        phase = position & 0xffff;
         const int centered = int(phase) - 0x8000;
         switch (shape) {
             case 0: {
@@ -146,7 +146,9 @@ struct LFO {
                 break;
             }
             default:
-                if (wrapped) random = wrap(next());
+                // A delayed update may cross several sample-and-hold
+                // boundaries. Consume each draw, retaining only the last.
+                for (auto cycles = position >> 16; cycles; --cycles) random = wrap(next());
                 if (shape == 8) {
                     slewed = random;
                 } else {

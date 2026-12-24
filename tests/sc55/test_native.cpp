@@ -3,6 +3,7 @@
 #include "../../X68000 Shared/SC55/SC55Bridge.h"
 #include "../../X68000 Shared/SC55Native/ControlROM.hpp"
 #include "../../X68000 Shared/SC55Native/OutputStage.hpp"
+#include "../../X68000 Shared/SC55Native/Partial.hpp"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -18,6 +19,38 @@ static void testOutput() {
         const auto y = silent.process({0, 0});
         assert(y.left == 0 && y.right == 0);
     }
+    // Dry mk1 captures have a second conversion, normally unchanged
+    // or one step higher. Undo the AC coupling to count DAC steps.
+    OutputStage mk1, duplicate, muted, tail;
+    double estimatedDC = 1.0 / 64, error = 0;
+    int increments[3]{};
+    for (unsigned i = 0; i < 16384; ++i) {
+        const float x = (128 + (i & 255) / 256.f) / 16384;
+        float first = 0;
+        for (bool second : {false, true}) {
+            const auto y = mk1.processMk1({x, x}, second);
+            error += (y.left + estimatedDC - 1.0 / 64 - x) * 16384;
+            estimatedDC += (1 - 0.9995092466) * y.left;
+            assert(y.left == y.right);
+            const auto other = duplicate.processMk1({x, 0}, second);
+            assert(y.left == other.left && other.right == 0);
+            const auto zero = muted.processMk1({}, second);
+            assert(zero.left == 0 && zero.right == 0);
+            constexpr float tiny = 1.f / (16384 * 128);
+            const auto quiet = tail.processMk1({-tiny, tiny}, second);
+            assert(quiet.left == 0 && quiet.right == 0);
+            if (!second) {
+                first = y.left;
+            } else {
+                const int delta = int(std::round((y.left - 0.9995092466 * first) * 16384));
+                assert(delta >= 0 && delta <= 2);
+                ++increments[delta];
+            }
+        }
+    }
+    assert(std::fabs(error / 32768) < 0.02); // Mean error in converter steps
+    assert(increments[0] > 8192 && increments[1] > 6400);
+    assert(increments[2] > 75 && increments[2] < 400);
     // The mix is rounded down to 14 bits and clipped, and DC is removed.
     OutputStage small;
     assert(small.process({0.9f / 16384, 1.f / 16384}).left == 0);
@@ -160,6 +193,43 @@ static void testVoice() {
     }
 }
 
+static void testSampleAndHold() {
+    // Synthetic v1.21 layout with a rate of 1049, as in Burst Noise.
+    std::vector<uint8_t> cpu(0x8000);
+    cpu[0x7412 + 64] = 127;
+    cpu[0x14c6 + 20] = 127;
+    cpu[0x14c6 + 21] = 255;
+    cpu[0x7012 + 40] = 4;
+    cpu[0x7012 + 41] = 25;
+    Tables tables;
+    assert(tables.load(cpu.data(), cpu.size()));
+    LFO regular, delayed;
+    regular.shape = delayed.shape = 8;
+    regular.rate = delayed.rate = 20;
+    unsigned a = 0, b = 0;
+    for (unsigned tick = 1; tick <= 64; ++tick) {
+        regular.step(tables, 1, [&] { return ++a; });
+        assert(regular.value == (tick < 32 ? 0 : tick < 63 ? 1 : 2));
+    }
+    delayed.step(tables, 64, [&] { return ++b; });
+    assert(a == b && regular.phase == delayed.phase && regular.value == delayed.value);
+}
+
+static void testModels() {
+    // SC-55 v1.21 and SC-155 share the timing of their control programs.
+    struct { unsigned shift, track; bool mk1; } layouts[] = {
+        {0, 0x14c6, true}, {0x1e, 0x14e8, true}, {0x28c, 0x1310, false}};
+    for (const auto &layout : layouts) {
+        std::vector<uint8_t> cpu(0x8000);
+        cpu[0x7412 - layout.shift + 64] = 127;
+        cpu[layout.track + 20] = 127;
+        cpu[layout.track + 21] = 255;
+        Tables tables;
+        assert(!tables.isMk1());
+        assert(tables.load(cpu.data(), cpu.size()) && tables.isMk1() == layout.mk1);
+    }
+}
+
 static void testLoad() {
     // ROMs of the right size without known contents must be refused.
     std::vector<uint8_t> cpu(0x8000), control(0x40000), wave(0x100000);
@@ -181,5 +251,7 @@ int main() {
     testEmptyLoop();
     testDamagedCurves();
     testVoice();
+    testSampleAndHold();
+    testModels();
     testLoad();
 }

@@ -57,6 +57,8 @@ public:
 
     // Samples per second of the sound chip.
     double rate() const { return clock; }
+    // v1.21 or SC-155, whose control programs share their tables and timing.
+    bool isMk1() const { return clock == 32000 && !rom.empty(); }
     // Time the control program needs, relative to v1.21: 20 or 24 MHz.
     double latency() const { return clock > 32000 ? 20. / 24 : 1; }
 

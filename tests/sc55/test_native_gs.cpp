@@ -357,6 +357,31 @@ static void allocationTest(unsigned polyphony) {
     assert(count == polyphony && !sounds(0));
 }
 
+// A timer tick shortly before a key-on must not cut the initial ramps short.
+// That dulled some starts of Acou Bass 2, depending on the phase of the timer.
+static void startPhaseTest() {
+    double lowest = INFINITY, highest = 0;
+    for (unsigned phase = 0; phase < 16; ++phase) {
+        reset();
+        send({0xb0, 0, 127, 0xc0, 65, 0xb0, 91, 0, 0xb0, 93, 0});
+        std::vector<float> left(16000), right(16000);
+        // The timer period is about 513 frames.
+        assert(X68Native_Render(left.data(), right.data(), 6400 + 32 * phase));
+        send({0x90, 72, 100});
+        assert(X68Native_Render(left.data(), right.data(), left.size()));
+        double energy = 0, high = 0;
+        for (size_t i = 1; i < left.size(); ++i) {
+            energy += left[i] * left[i];
+            high += std::pow(left[i] - left[i-1], 2);
+        }
+        assert(energy > 0);
+        lowest = std::min(lowest, high / energy);
+        highest = std::max(highest, high / energy);
+    }
+    std::printf("Acou Bass 2 first difference over 16 start phases: %.4f to %.4f\n", lowest, highest);
+    assert(lowest > 0.88 * highest);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     auto read = [&](std::string name, size_t size) {
@@ -471,6 +496,7 @@ int main(int argc, char **argv) {
     monoTest();
     resetTailTest();
     messageTimeTest();
+    if (!mk2) startPhaseTest();
     startOrderTest(mk2 ? 28 : 24);
     allocationTest(mk2 ? 28 : 24);
     X68Native_Unload();
