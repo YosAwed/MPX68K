@@ -420,6 +420,7 @@ MPX68K は、Swift の UI フレームワークと C/C++ の低レベルなエ�
 - **SC-55 ファームウェア 1.00 と 2.00 は非対応に**: 内蔵 SC-55 には SC-55 v1.21、SC-155、SC-55mkII いずれかの ROM が必要です。それ以外を選ぶとメッセージを表示します
 - **RS-232C の TCP サーバー**: 既定では、この Mac からの接続だけを受け付けるように。**Allow external connections this time** をオンにすると、サーバーを止めるまで他のマシンからも接続できます
 - **第三者ライセンスの表示**: 同梱しているコンポーネントのライセンス文と著作権表示をアプリに収録
+- **SC-155 の ROM フォルダ（build 963）**: 元のファイル名の SC-155 の ROM と `sc55_waverom1.bin`〜`sc55_waverom3.bin` を同じフォルダに置いた場合も読み込めるように。以前の 5.0 では `sc55_rom1.bin` がないというエラーになっていました
 
 ### バージョン 4.10
 - **1MB 統合 ROM（`XEIJROM.DAT`）対応**: `IPLROM.DAT` と同じフォルダ（または ROM フォルダ単体）に `XEIJROM.DAT` がある場合に優先して読み込み、CGROM・`$FC0000-$FDFFFF` 拡張 ROM・IPLROM を展開。SASI マザーボード構成で `XEiJ IPLROM 1.6` が正常起動するよう `$FC0000-$FC1FFF` の `SCSIINROM` 自動マスクにも対応
