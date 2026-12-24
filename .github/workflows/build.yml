@@ -35,14 +35,12 @@ jobs:
       - name: Test ROM setup with synthetic archives and isolated storage
         run: sh tests/romsetup/run-host-tests.sh
 
-      - name: Build C68K static library (c68k mac scheme)
+      - name: Run macOS host unit tests (keyboard, ROM validation, SC-55)
         run: |
-          xcodebuild -project c68k/c68k.xcodeproj \
-            -scheme "c68k mac" \
-            -configuration Release \
-            SYMROOT="$PWD/c68k/build" \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+          python3 tests/keyboard/test_us_mapping.py
+          sh tests/scsirom/run-host-tests.sh
+          sh tests/xeijrom/run-host-tests.sh
+          sh tests/sc55/run-host-tests.sh
 
       - name: Build X68000 macOS app
         run: |

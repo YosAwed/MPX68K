@@ -74,10 +74,56 @@ struct SC55HostChecks {
         }
     }
 
+    static func checkMixedAndSplitIdentification() throws {
+        // SC-155 scenario: original CPU/Control ROM names placed alongside
+        // sc55_waverom1..3.bin must still be recognized by content hash.
+        let mixed = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: mixed, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: mixed) }
+
+        let entries: [(String, Int, UInt8)] = [
+            ("r15199799.bin", 0x8000, 0x11),
+            ("r15209361.bin", 0x40000, 0x22),
+            ("sc55_waverom1.bin", 0x100000, 0x33),
+            ("sc55_waverom2.bin", 0x100000, 0x44),
+            ("sc55_waverom3.bin", 0x100000, 0x55)
+        ]
+        var hashes: [String] = []
+        for (name, size, tag) in entries {
+            var data = Data(repeating: 0, count: size)
+            data[0] = tag
+            try data.write(to: mixed.appendingPathComponent(name))
+            hashes.append(SC55Synthesizer.sha256(data))
+        }
+        let identified = try SC55Synthesizer.readROMs(from: mixed, knownSets: [hashes])
+        precondition(identified.count == 5 && identified.map { $0[0] } == [0x11, 0x22, 0x33, 0x44, 0x55])
+
+        // SC-55mkII scenario: a single 2 MiB wave ROM splits into two rebased 1 MiB banks.
+        let mk2 = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: mk2, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: mk2) }
+
+        var cpu = Data(repeating: 0, count: 0x8000); cpu[0] = 0x61
+        var ctrl = Data(repeating: 0, count: 0x80000); ctrl[0] = 0x62
+        var wave12 = Data(repeating: 0, count: 0x200000); wave12[0] = 0x63; wave12[0x100000] = 0x64
+        var wave3 = Data(repeating: 0, count: 0x100000); wave3[0] = 0x65
+        let mk2Files: [(String, Data)] = [
+            ("r15199858.bin", cpu), ("r00233567.bin", ctrl),
+            ("pcm1.bin", wave12), ("pcm2.bin", wave3)
+        ]
+        for (name, data) in mk2Files { try data.write(to: mk2.appendingPathComponent(name)) }
+        let mk2Hashes = mk2Files.map { SC55Synthesizer.sha256($0.1) }
+        let split = try SC55Synthesizer.readROMs(from: mk2, knownSets: [mk2Hashes])
+        precondition(split.count == 5)
+        precondition(split[2...].allSatisfy { $0.count == 0x100000 && $0.startIndex == 0 })
+        precondition(split.map { $0[0] } == [0x61, 0x62, 0x63, 0x64, 0x65])
+    }
+
     static func main() throws {
         let folders = Array(CommandLine.arguments.dropFirst())
         if !folders.isEmpty { return try checkKnownSets(folders) }
         checkMIDIDeadlines()
+        try checkMixedAndSplitIdentification()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }

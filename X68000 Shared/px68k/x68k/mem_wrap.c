@@ -84,10 +84,12 @@ void cpu_setOPbase24(DWORD addr);
 void Memory_ErrTrace(void);
 static int s_adr_error_detail_count = 0;
 static unsigned int s_adr_error_count = 0;
-static unsigned int s_queue_watch_count = 0;
 static unsigned int s_rom_write_ignored_count = 0;
+#if MPX68K_ENABLE_RUNTIME_FILE_LOGS
+static unsigned int s_queue_watch_count = 0;
 static unsigned int s_sysptr_watch_count = 0;
 static unsigned int s_stackslot_watch_count = 0;
+#endif
 static unsigned int s_excvec_watch_count = 0;
 static int s_excvec_guard_active = 0;  /* set by Memory_EnableExcVecGuard after kernel init */
 

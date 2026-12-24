@@ -77,8 +77,6 @@
 	<string>NSApplication</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>MPX68KのROMファイルとディスクイメージにアクセスするために必要です</string>
-	<key>UISupportsDocumentBrowser</key>
-	<true/>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
