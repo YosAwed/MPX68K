@@ -26,10 +26,10 @@
 		07B71D7D243A350500953E25 /* MIDIController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07B71D7B243A350500953E25 /* MIDIController.swift */; };
 		07E6EF302430CC1B0034E485 /* IPLROM_DAT.c in Sources */ = {isa = PBXBuildFile; fileRef = 07E6EF2E2430CC1B0034E485 /* IPLROM_DAT.c */; };
 		07E6EF332430CCAE0034E485 /* CGROM_DAT.c in Sources */ = {isa = PBXBuildFile; fileRef = 07E6EF312430CCAE0034E485 /* CGROM_DAT.c */; };
-		DB000000243065F9002CF5CA /* musashi_adapter.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000000243065F9002CF5CA /* musashi_adapter.c */; };
-		DB000001243065F9002CF5CA /* m68kcpu.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000001243065F9002CF5CA /* m68kcpu.c */; };
-		DB000002243065F9002CF5CA /* m68kops.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000002243065F9002CF5CA /* m68kops.c */; };
-		DB000003243065F9002CF5CA /* softfloat.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000003243065F9002CF5CA /* softfloat.c */; };
+		DB000000243065F9002CF5CA /* musashi_adapter.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000000243065F9002CF5CA /* musashi_adapter.c */; settings = {COMPILER_FLAGS = "-O2"; }; };
+		DB000001243065F9002CF5CA /* m68kcpu.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000001243065F9002CF5CA /* m68kcpu.c */; settings = {COMPILER_FLAGS = "-O2"; }; };
+		DB000002243065F9002CF5CA /* m68kops.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000002243065F9002CF5CA /* m68kops.c */; settings = {COMPILER_FLAGS = "-O2"; }; };
+		DB000003243065F9002CF5CA /* softfloat.c in Sources */ = {isa = PBXBuildFile; fileRef = DA000003243065F9002CF5CA /* softfloat.c */; settings = {COMPILER_FLAGS = "-O2"; }; };
 		07F4C6DD2430664B002CF5CA /* fmg_wrap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6C92430664A002CF5CA /* fmg_wrap.cpp */; };
 		07F4C6DF2430664B002CF5CA /* fmtimer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6CA2430664A002CF5CA /* fmtimer.cpp */; };
 		07F4C6E12430664B002CF5CA /* opm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6CB2430664A002CF5CA /* opm.cpp */; };
@@ -44,7 +44,7 @@
 		07F4C72E2430667D002CF5CA /* adpcm.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6F62430667A002CF5CA /* adpcm.c */; };
 		07F4C7322430667D002CF5CA /* scsi.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6F92430667A002CF5CA /* scsi.c */; };
 		07F4C7342430667D002CF5CA /* disk_d88.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6FA2430667A002CF5CA /* disk_d88.c */; };
-		07F4C7362430667D002CF5CA /* mem_wrap.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6FB2430667A002CF5CA /* mem_wrap.c */; };
+		07F4C7362430667D002CF5CA /* mem_wrap.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6FB2430667A002CF5CA /* mem_wrap.c */; settings = {COMPILER_FLAGS = "-O2"; }; };
 		07F4C7382430667D002CF5CA /* palette.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C6FC2430667A002CF5CA /* palette.c */; };
 		07F4C73A2430667D002CF5CA /* tvram.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C7012430667B002CF5CA /* tvram.c */; };
 		07F4C73C2430667D002CF5CA /* dmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C7032430667B002CF5CA /* dmac.c */; };
@@ -997,6 +997,7 @@
 					"$(BUILT_PRODUCTS_DIR)",
 					"$(BUILD_DIR)/Release",
 				);
+				LLVM_LTO = YES_THIN;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 5.0;
 				OTHER_CFLAGS = "";

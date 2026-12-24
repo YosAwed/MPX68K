@@ -28,6 +28,38 @@
 
 #include "fmg_wrap.h"
 #include <stdarg.h>
+#include <string.h>
+
+#if defined(__GNUC__)
+#define MEM_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define MEM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define MEM_LIKELY(x)   (x)
+#define MEM_UNLIKELY(x) (x)
+#endif
+
+/* Main RAM (MEM) and IPL store big-endian bytes XOR-1 swapped, which on
+ * little-endian hosts matches native 16-bit order for even-aligned words. */
+static inline WORD mem_read16_xor1(const BYTE *p)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	WORD v;
+	memcpy(&v, p, sizeof(v));
+	return v;
+#else
+	return (WORD)(((WORD)p[1] << 8) | p[0]);
+#endif
+}
+
+static inline void mem_write16_xor1(BYTE *p, WORD v)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	memcpy(p, &v, sizeof(v));
+#else
+	p[1] = (BYTE)(v >> 8);
+	p[0] = (BYTE)v;
+#endif
+}
 
 void AdrError(DWORD, DWORD);
 void BusError(DWORD, DWORD);
@@ -68,13 +100,13 @@ static int s_dma_access = 0;
 // points drop every access instead: reads return all ones, writes are lost.
 // DMA (dma_*) and the exception frame (pushed after BusError is cleared) are
 // not affected.
-static int
+static inline int
 cpu_cycle_aborted(void)
 {
 #if defined(HAVE_MUSASHI)
-    return m68000_bus_error_pending();
+	return m68000_bus_error_pending();
 #elif defined(HAVE_C68K)
-	return C68K.BusError != 0;
+	return MEM_UNLIKELY(C68K.BusError != 0);
 #else
 	return 0;
 #endif
@@ -588,10 +620,22 @@ cpu_writemem24(DWORD addr, BYTE val)
 	MemByteAccess = 0;
 	if (cpu_cycle_aborted())
 		return;
+	{
+		DWORD a = addr & 0x00ffffffU;
+#if !MPX68K_ENABLE_RUNTIME_FILE_LOGS
+		if (MEM_LIKELY(a < 0x00c00000U) &&
+		    MEM_LIKELY(!s_excvec_guard_active || a >= 0x00000800U)) {
+			if (MEM_UNLIKELY(BusErrFlag != 0))
+				BusErrFlag = 0;
+			MEM[a ^ 1] = val;
+			return;
+		}
+#endif
+	}
 	BusErrFlag = 0;
 
 	wm_cnt(addr, val);
-	if (BusErrFlag & 2) {
+	if (MEM_UNLIKELY(BusErrFlag & 2)) {
 		Memory_ErrTrace();
 		BusError(addr, val);
 	}
@@ -603,19 +647,32 @@ cpu_writemem24_word(DWORD addr, WORD val)
 
 	MemByteAccess = 0;
 
-	if (addr & 1) {
+	if (MEM_UNLIKELY(addr & 1)) {
 		AdrError(addr, val);
 		return;
 	}
 	if (cpu_cycle_aborted())
 		return;
 
+	{
+		DWORD a = addr & 0x00ffffffU;
+#if !MPX68K_ENABLE_RUNTIME_FILE_LOGS
+		if (MEM_LIKELY(a < 0x00c00000U) &&
+		    MEM_LIKELY(!s_excvec_guard_active || a >= 0x00000800U)) {
+			if (MEM_UNLIKELY(BusErrFlag != 0))
+				BusErrFlag = 0;
+			mem_write16_xor1(MEM + a, val);
+			return;
+		}
+#endif
+	}
+
 	BusErrFlag = 0;
 
 	wm_cnt(addr, (val >> 8) & 0xff);
 	wm_main(addr + 1, val & 0xff);
 
-	if (BusErrFlag & 2) {
+	if (MEM_UNLIKELY(BusErrFlag & 2)) {
 		Memory_ErrTrace();
 		BusError(addr, val);
 	}
@@ -791,11 +848,28 @@ cpu_readmem24(DWORD addr)
 
 	if (cpu_cycle_aborted())
 		return 0xff;
+	{
+		DWORD a = addr & 0x00ffffffU;
+		if (MEM_LIKELY(a < 0x00c00000U)) {
+			if (MEM_UNLIKELY(BusErrFlag != 0)) {
+				BusErrFlag = 0;
+				BusErrAdr = 0;
+			}
+			return MEM[a ^ 1];
+		}
+		if (a >= 0x00fc0000U) {
+			if (MEM_UNLIKELY(BusErrFlag != 0)) {
+				BusErrFlag = 0;
+				BusErrAdr = 0;
+			}
+			return IPL[(a & 0x3ffffU) ^ 1];
+		}
+	}
 	BusErrFlag = 0;
 	BusErrAdr = 0;
 
 	v = rm_main(addr);
-	if (BusErrFlag & 1) {
+	if (MEM_UNLIKELY(BusErrFlag & 1)) {
 		// Suppress SCSI-related logs (normal when SCSI not connected)
 		if (!((addr >= 0xe9a000 && addr < 0xe9c000) || (addr >= 0xea0000 && addr < 0xeb0000))) {
 			p6logd("func = %s addr = %x flag = %d\n", __func__, addr, BusErrFlag);
@@ -811,19 +885,37 @@ cpu_readmem24_word(DWORD addr)
 {
 	WORD v;
 
-	if (addr & 1) {
+	if (MEM_UNLIKELY(addr & 1)) {
 		AdrError(addr, 0);
 		return 0;
 	}
 	if (cpu_cycle_aborted())
 		return 0xffff;
 
+	{
+		DWORD a = addr & 0x00ffffffU;
+		if (MEM_LIKELY(a < 0x00c00000U)) {
+			if (MEM_UNLIKELY(BusErrFlag != 0)) {
+				BusErrFlag = 0;
+				BusErrAdr = 0;
+			}
+			return mem_read16_xor1(MEM + a);
+		}
+		if (a >= 0x00fc0000U) {
+			if (MEM_UNLIKELY(BusErrFlag != 0)) {
+				BusErrFlag = 0;
+				BusErrAdr = 0;
+			}
+			return mem_read16_xor1(IPL + (a & 0x3ffffU));
+		}
+	}
+
 	BusErrFlag = 0;
 	BusErrAdr = 0;
 
 	v = rm_main(addr++) << 8;
 	v |= rm_main(addr);
-	if (BusErrFlag & 1) {
+	if (MEM_UNLIKELY(BusErrFlag & 1)) {
 		// Suppress SCSI-related logs
 		if (!((addr >= 0xe9a000 && addr < 0xe9c000) || (addr >= 0xea0000 && addr < 0xeb0000))) {
 			p6logd("func = %s addr = %x flag = %d\n", __func__, addr, BusErrFlag);

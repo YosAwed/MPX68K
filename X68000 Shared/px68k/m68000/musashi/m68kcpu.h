@@ -280,7 +280,11 @@ typedef uint32 uint64;
 #endif /* M68K_INT_GT_32_BIT || M68K_USE_64_BIT */
 
 /* Simulate address lines of 68k family */
+#if M68K_EMULATE_040 || M68K_EMULATE_020 || M68K_EMULATE_EC020 || M68K_EMULATE_010
 #define ADDRESS_68K(A) ((A)&CPU_ADDRESS_MASK)
+#else
+#define ADDRESS_68K(A) ((A)&0x00ffffff)
+#endif
 
 
 /* Shift & Rotate Macros. */
@@ -601,7 +605,7 @@ typedef uint32 uint64;
 	/* Clear all tracing */
 	#define m68ki_clear_trace() m68ki_tracing = 0
 	/* Cause a trace exception if we are tracing */
-	#define m68ki_exception_if_trace() if(m68ki_tracing) m68ki_exception_trace()
+	#define m68ki_exception_if_trace() if(__builtin_expect(m68ki_tracing, 0)) m68ki_exception_trace()
 #else
 	#define m68ki_trace_t1()
 	#define m68ki_trace_t0()
@@ -632,7 +636,7 @@ extern sigjmp_buf m68ki_aerr_trap;
 	}
 
 #define m68ki_check_address_error(ADDR, WRITE_MODE, FC) \
-	if((ADDR)&1) \
+	if(__builtin_expect((ADDR)&1, 0)) \
 	{ \
 		m68ki_aerr_address = ADDR; \
 		m68ki_aerr_write_mode = WRITE_MODE; \
@@ -660,7 +664,7 @@ extern jmp_buf m68ki_aerr_trap;
 		}
 
 	#define m68ki_check_address_error(ADDR, WRITE_MODE, FC) \
-		if((ADDR)&1) \
+		if(__builtin_expect((ADDR)&1, 0)) \
 		{ \
 			m68ki_aerr_address = ADDR; \
 			m68ki_aerr_write_mode = WRITE_MODE; \
@@ -2075,6 +2079,9 @@ extern int mpx_abort_instruction(void);
 static inline void m68ki_exception_address_error(void)
 {
     if (mpx_abort_instruction()) return;
+    /* Compute fault clocks before m68ki_init_exception() swaps USP/ISP so
+     * REG_A[7] still reflects the faulting mode's stack pointer. */
+    int fault_clocks = mpx_fault_clocks(REG_IR);
 	uint sr = m68ki_init_exception();
 
 	/* If we were processing a bus error, address error, or reset,
@@ -2100,7 +2107,7 @@ static inline void m68ki_exception_address_error(void)
 	instruction's cycles here as we've longjmp:ed directly from the
 	instruction handler without passing the part of the excecute loop
 	that deducts instruction cycles */
-	USE_CYCLES(CYC_EXCEPTION[EXCEPTION_ADDRESS_ERROR] + mpx_fault_clocks(REG_IR));
+	USE_CYCLES(CYC_EXCEPTION[EXCEPTION_ADDRESS_ERROR] + fault_clocks);
 }
 
 
