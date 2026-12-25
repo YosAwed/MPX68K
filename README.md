@@ -177,6 +177,7 @@ Normal disk swaps after startup do not trigger this reset.
 - **Landscape Mode** / **Portrait Mode**: Set orientation directly
 - **Take Screenshot…** (⇧⌘P): Save the current screen as PNG
 - **Start Recording…** / **Stop Recording** (⇧⌘R): Record the screen and sound to a `.mov` file
+  - The movie keeps the resolution in use when you confirm the save dialog. If the emulated screen changes resolution, recording continues and the new image scales to fill the frame using nearest-neighbor sampling.
 - **CRT Settings…** (⇧⌘,): Open the SwiftUI CRT configuration panel
 - **CRT Display Mode → Off / Subtle / Standard / Enhanced**: Quick CRT preset selection
 - **Background Video → Set Video File… / Remove Video**: Pick or clear a local background video
