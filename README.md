@@ -445,6 +445,7 @@ For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARC
 - **Recording (build 964)**: Recording continues when a program changes the screen resolution; the image scales to fill the original frame
 - **Graphics (build 964)**: Corrected the graphics shown during GVRAM fast clear and fixed uneven dithering at the default window size
 - **CPU and Sound (build 964)**: Optimized Musashi execution and RAM/IPL access, refined SC-55 note timing, and adjusted output rounding on the mk1
+- **Recording (build 965)**: Optimized pixel conversion for fixed-resolution and scaled frames and added a writer-status guard before appending video frames
 
 ### Version 4.10
 - **Unified `XEIJROM.DAT` Support**: Automatically loads a 1MB XEiJ unified ROM image (`$F00000-$FFFFFF`) when placed alongside `IPLROM.DAT` (or standalone in the ROM folder), mapping CGROM, `$FC0000-$FDFFFF` extended ROM, and IPLROM, with automatic `$FC0000-$FC1FFF` `SCSIINROM` masking for SASI motherboard compatibility
