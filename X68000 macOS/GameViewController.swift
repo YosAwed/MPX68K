@@ -190,7 +190,8 @@ private final class ScreenRecorder {
     }
 
     private func append(_ frame: (data: Data, width: Int, height: Int)) {
-        guard input.isReadyForMoreMediaData,
+        guard writer.status == .writing,
+              input.isReadyForMoreMediaData,
               (1...1024).contains(frame.width), (1...1024).contains(frame.height),
               frame.data.count == frame.width * frame.height * 4 else { return }
 
@@ -231,29 +232,49 @@ private final class ScreenRecorder {
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return false }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
 
-        // The movie has fixed dimensions even when the CRTC switches modes.
-        // Fill the landscape viewport like GameScene, sampling pixel centers.
-        if sourceRowBytes != frame.width * 4 {
-            sourceRowBytes = frame.width * 4
-            sourceOffsets = (0..<width).map { x in
-                ((2 * x + 1) * frame.width / (2 * width)) * 4
-            }
-        }
-
         return frame.data.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Bool in
             guard let srcBase = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
             let dstBase = baseAddress.assumingMemoryBound(to: UInt8.self)
-            for y in 0..<height {
-                let sourceY = (2 * y + 1) * frame.height / (2 * height)
-                let srcRow = srcBase.advanced(by: sourceY * sourceRowBytes)
-                let dstRow = dstBase.advanced(by: y * bytesPerRow)
-                for x in 0..<width {
-                    let si = sourceOffsets[x]
-                    let di = x * 4
-                    dstRow[di + 0] = srcRow[si + 2]
-                    dstRow[di + 1] = srcRow[si + 1]
-                    dstRow[di + 2] = srcRow[si + 0]
-                    dstRow[di + 3] = srcRow[si + 3]
+            if frame.width == width && frame.height == height {
+                let rowBytes = width * 4
+                for y in 0..<height {
+                    let srcRow = srcBase.advanced(by: y * rowBytes)
+                    let dstRow = dstBase.advanced(by: y * bytesPerRow)
+                    var offset = 0
+                    while offset < rowBytes {
+                        dstRow[offset + 0] = srcRow[offset + 2]
+                        dstRow[offset + 1] = srcRow[offset + 1]
+                        dstRow[offset + 2] = srcRow[offset + 0]
+                        dstRow[offset + 3] = srcRow[offset + 3]
+                        offset += 4
+                    }
+                }
+                return true
+            }
+
+            // The movie has fixed dimensions even when the CRTC switches modes.
+            // Fill the landscape viewport like GameScene, sampling pixel centers.
+            if sourceRowBytes != frame.width * 4 {
+                sourceRowBytes = frame.width * 4
+                sourceOffsets = (0..<width).map { x in
+                    ((2 * x + 1) * frame.width / (2 * width)) * 4
+                }
+            }
+
+            sourceOffsets.withUnsafeBufferPointer { offsets in
+                guard let offsetBase = offsets.baseAddress else { return }
+                for y in 0..<height {
+                    let sourceY = (2 * y + 1) * frame.height / (2 * height)
+                    let srcRow = srcBase.advanced(by: sourceY * sourceRowBytes)
+                    let dstRow = dstBase.advanced(by: y * bytesPerRow)
+                    for x in 0..<width {
+                        let si = offsetBase[x]
+                        let di = x * 4
+                        dstRow[di + 0] = srcRow[si + 2]
+                        dstRow[di + 1] = srcRow[si + 1]
+                        dstRow[di + 2] = srcRow[si + 0]
+                        dstRow[di + 3] = srcRow[si + 3]
+                    }
                 }
             }
             return true
