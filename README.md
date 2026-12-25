@@ -442,6 +442,9 @@ For detailed architecture documentation with diagrams, see [ARCHITECTURE.md](ARC
 - **RS-232C TCP Server**: Accepts connections from this Mac only by default. **Allow external connections this time** opens it to other machines until the server stops
 - **Third-Party Notices**: The license texts and notices of the bundled components are now included in the app
 - **SC-155 ROM Folders (build 963)**: A folder with the original SC-155 ROM files next to `sc55_waverom1.bin` to `sc55_waverom3.bin` now loads. Earlier 5.0 builds reported that `sc55_rom1.bin` was missing
+- **Recording (build 964)** — Recording continues when a program changes the screen resolution. The image scales to fill the original frame.
+- **Graphics (build 964)** — Corrected the graphics shown during GVRAM fast clear and fixed uneven dithering at the default window size.
+- **CPU and sound (build 964)** — Optimized Musashi execution and RAM/IPL access, refined SC-55 note timing and adjusted output rounding on the mk1.
 
 ### Version 4.10
 - **Unified `XEIJROM.DAT` Support**: Automatically loads a 1MB XEiJ unified ROM image (`$F00000-$FFFFFF`) when placed alongside `IPLROM.DAT` (or standalone in the ROM folder), mapping CGROM, `$FC0000-$FDFFFF` extended ROM, and IPLROM, with automatic `$FC0000-$FC1FFF` `SCSIINROM` masking for SASI motherboard compatibility
