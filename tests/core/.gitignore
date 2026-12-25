@@ -7,6 +7,8 @@ test_dc_block
 test_disk_d88
 test_fdc_readid
 test_fdd_mount
+test_fast_clear
+test_fast_clear_xdf
 test_gvram_sp
 test_mfp_hsync
 test_sasi_opt1_boot

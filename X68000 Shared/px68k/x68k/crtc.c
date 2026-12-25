@@ -140,6 +140,27 @@ void CRTC_EndField(void)
         ? (CRTC_FieldParity ^ 1) : 0;
 }
 
+// Keep the existing field boundary and duration. CRTC_Mode bit 1 includes
+// pending requests; only the nonzero counter also affects display/readback.
+int CRTC_AdvanceFastClear(void)
+{
+    if (!(CRTC_Mode & 2))
+        return 0;
+
+    if (CRTC_FastClr) {
+        if (--CRTC_FastClr == 0) {
+            CRTC_Mode &= (BYTE)~2;
+            // Even a static, unselected front page must be fetched again.
+            TVRAM_SetAllDirty();
+        }
+        return 0;
+    }
+
+    CRTC_FastClr = (CRTC_Regs[0x29] & 0x10) ? 1 : 2;
+    TVRAM_SetAllDirty();
+    return 1;
+}
+
 
 // -----------------------------------------------------------------------
 //   らすたーこぴー

@@ -174,6 +174,7 @@ macOS ターゲットは Musashi を直接ビルドします。C68K は比較用
 - **Landscape Mode** / **Portrait Mode**: 向きを直接指定
 - **Take Screenshot…**（⇧⌘P）: 現在の画面を PNG で保存
 - **Start Recording…** / **Stop Recording**（⇧⌘R）: 画面と音声を `.mov` に録画
+  - 動画の解像度は保存先を確定した時点で固定されます。録画中にエミュレータの解像度が変わっても、最近傍補間で映像をフレーム全体に拡大・縮小して録画を続けます。
 - **CRT Settings…**（⇧⌘,）: SwiftUI の CRT 設定パネルを開く
 - **CRT Display Mode → Off / Subtle / Standard / Enhanced**: CRT プリセットをすばやく選択
 - **Background Video → Set Video File… / Remove Video**: 背景動画を選択・解除

@@ -1139,20 +1139,8 @@ void WinX68k_Exec(const long clockMHz, const long vsync)
 
     CRTC_EndField();
 
-    if ( CRTC_Mode&2 ) {        // FastClr�ӥåȤ�Ĵ����PITAPAT��
-        if ( CRTC_FastClr ) {    // FastClr=1 ��� CRTC_Mode&2 �ʤ� ��λ
-            CRTC_FastClr--;
-            if ( !CRTC_FastClr )
-                CRTC_Mode &= 0xfd;
-        } else {                // FastClr����
-            if ( CRTC_Regs[0x29]&0x10 )
-                CRTC_FastClr = 1;
-            else
-                CRTC_FastClr = 2;
-            TVRAM_SetAllDirty();
-            GVRAM_FastClear();
-        }
-    }
+    if (CRTC_AdvanceFastClear())
+        GVRAM_FastClear();
 
     Joystick_Update();
     FDD_SetFDInt();

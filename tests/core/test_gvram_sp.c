@@ -23,6 +23,7 @@ WORD  Ibit;
 WORD  Pal_HalfMask;
 WORD  Pal_Ix2;
 BYTE  CRTC_Regs[48];
+BYTE  CRTC_FastClr;
 WORD  CRTC_FastClrMask;
 BYTE  CRTC_VramRowStepActive = 1;
 DWORD GrphScrollX[4];

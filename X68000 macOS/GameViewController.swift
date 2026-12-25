@@ -39,6 +39,8 @@ private final class ScreenRecorder {
     private let audioSampleRate: Int
     private let audioQueue = DispatchQueue(label: "MPX68K.ScreenRecorder.audio")
     private let audioFormatDescription: CMAudioFormatDescription
+    private var sourceRowBytes = 0
+    private var sourceOffsets: [Int] = []
     private var frameIndex: Int64 = 0
     private var audioFrameIndex: Int64 = 0
     private var timer: Timer?
@@ -132,7 +134,7 @@ private final class ScreenRecorder {
         writer.add(audioInput)
     }
 
-    func start(initialFrame: Data,
+    func start(initialFrame: (data: Data, width: Int, height: Int),
                frameProvider: @escaping () -> (data: Data, width: Int, height: Int)?,
                completion: @escaping (Result<URL, Error>) -> Void) {
         self.completion = completion
@@ -155,12 +157,8 @@ private final class ScreenRecorder {
 
         timer = Timer(timeInterval: 1.0 / Double(frameRate), repeats: true) { [weak self] _ in
             guard let self = self, !self.isStopping else { return }
-            guard let frame = frameProvider(),
-                  frame.width == self.width,
-                  frame.height == self.height else {
-                return
-            }
-            self.append(frame.data)
+            guard let frame = frameProvider() else { return }
+            self.append(frame)
         }
         if let timer = timer {
             RunLoop.main.add(timer, forMode: .common)
@@ -191,8 +189,10 @@ private final class ScreenRecorder {
         }
     }
 
-    private func append(_ rgbaData: Data) {
-        guard input.isReadyForMoreMediaData else { return }
+    private func append(_ frame: (data: Data, width: Int, height: Int)) {
+        guard input.isReadyForMoreMediaData,
+              (1...1024).contains(frame.width), (1...1024).contains(frame.height),
+              frame.data.count == frame.width * frame.height * 4 else { return }
 
         var pixelBuffer: CVPixelBuffer?
         if let pool = adaptor.pixelBufferPool {
@@ -216,21 +216,39 @@ private final class ScreenRecorder {
             return
         }
 
-        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        guard fillPixelBuffer(pixelBuffer, from: frame) else { return }
+
+        let time = CMTime(value: frameIndex, timescale: frameRate)
+        if adaptor.append(pixelBuffer, withPresentationTime: time) {
+            frameIndex += 1
+        }
+    }
+
+    private func fillPixelBuffer(_ pixelBuffer: CVPixelBuffer,
+                                 from frame: (data: Data, width: Int, height: Int)) -> Bool {
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
-
-        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return false }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let srcBytesPerRow = width * 4
 
-        rgbaData.withUnsafeBytes { src in
-            guard let srcBase = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+        // The movie has fixed dimensions even when the CRTC switches modes.
+        // Fill the landscape viewport like GameScene, sampling pixel centers.
+        if sourceRowBytes != frame.width * 4 {
+            sourceRowBytes = frame.width * 4
+            sourceOffsets = (0..<width).map { x in
+                ((2 * x + 1) * frame.width / (2 * width)) * 4
+            }
+        }
+
+        return frame.data.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Bool in
+            guard let srcBase = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
             let dstBase = baseAddress.assumingMemoryBound(to: UInt8.self)
             for y in 0..<height {
-                let srcRow = srcBase.advanced(by: y * srcBytesPerRow)
+                let sourceY = (2 * y + 1) * frame.height / (2 * height)
+                let srcRow = srcBase.advanced(by: sourceY * sourceRowBytes)
                 let dstRow = dstBase.advanced(by: y * bytesPerRow)
                 for x in 0..<width {
-                    let si = x * 4
+                    let si = sourceOffsets[x]
                     let di = x * 4
                     dstRow[di + 0] = srcRow[si + 2]
                     dstRow[di + 1] = srcRow[si + 1]
@@ -238,11 +256,7 @@ private final class ScreenRecorder {
                     dstRow[di + 3] = srcRow[si + 3]
                 }
             }
-        }
-
-        let time = CMTime(value: frameIndex, timescale: frameRate)
-        if adaptor.append(pixelBuffer, withPresentationTime: time) {
-            frameIndex += 1
+            return true
         }
     }
 
@@ -1280,11 +1294,6 @@ class GameViewController: NSViewController {
     private var screenRecorder: ScreenRecorder?
 
     private func beginScreenRecording() {
-        guard let frame = gameScene?.copyCurrentFrameRGBAData() else {
-            showRecordingAlert(message: "録画を開始できませんでした。エミュレータ画面の初期化後にもう一度お試しください。")
-            return
-        }
-
         let savePanel = NSSavePanel()
         savePanel.title = "Save Recording"
         savePanel.nameFieldStringValue = defaultRecordingFilename()
@@ -1307,6 +1316,12 @@ class GameViewController: NSViewController {
                 return
             }
 
+            guard let frame = self.gameScene?.copyCurrentFrameRGBAData(),
+                  frame.width > 1, frame.height > 1 else {
+                self.showRecordingAlert(message: "録画を開始できませんでした。エミュレータ画面の初期化後にもう一度お試しください。")
+                return
+            }
+
             do {
                 let audioSampleRate = self.gameScene?.audioSampleRateForRecording ?? 22_050
                 let recorder = try ScreenRecorder(url: url,
@@ -1315,7 +1330,7 @@ class GameViewController: NSViewController {
                                                   frameRate: 30,
                                                   audioSampleRate: audioSampleRate)
                 self.screenRecorder = recorder
-                recorder.start(initialFrame: frame.data, frameProvider: { [weak self] in
+                recorder.start(initialFrame: frame, frameProvider: { [weak self] in
                     self?.gameScene?.copyCurrentFrameRGBAData()
                 }, completion: { [weak self] result in
                     DispatchQueue.main.async {
