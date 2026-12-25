@@ -52,6 +52,9 @@ CrtcScanMode CRTC_LatchScanState(void);
 int CRTC_BeginField(void);
 void CRTC_EndField(void);
 
+// Called once after each field. Nonzero means start one masked GVRAM erase.
+int CRTC_AdvanceFastClear(void);
+
 extern	DWORD	GrphScrollX[];
 extern	DWORD	GrphScrollY[];
 

@@ -112,6 +112,14 @@ sequenceDiagram
     Swift_UI-->>User: Display & Audio
 ```
 
+### Graphics fast clear
+
+At each field boundary, `CRTC_AdvanceFastClear()` separates a queued request from
+the active counter. R21 selects which GVRAM planes are erased once. During the
+active interval all graphics line builders supply code zero through the normal
+palette and priority rules. Both edges invalidate cached rows, including a
+static front page. See [the boot diagnostic and core tests](tools/fast-clear-test/README.md).
+
 ## File System Architecture
 
 ```mermaid
