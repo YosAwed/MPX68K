@@ -75,6 +75,28 @@ static int __attribute__((noinline)) scrub_stack(int depth)
     return depth ? scrub_stack(depth - 1) + page[7] : 0;
 }
 
+/* Long ALU operations from a register source and ADDQ.W #,An take 8 clocks. */
+static int check_register_clocks(void)
+{
+    static const unsigned short ops[] = {
+        0xd081, 0xd089,                   /* ADD.L D1,D0 / A1,D0 */
+        0x9081, 0x9089,                   /* SUB.L D1,D0 / A1,D0 */
+        0xc081, 0x8081,                   /* AND.L D1,D0, OR.L D1,D0 */
+        0xd1c1, 0xd1c9,                   /* ADDA.L D1,A0 / A1,A0 */
+        0x91c1, 0x91c9,                   /* SUBA.L D1,A0 / A1,A0 */
+        0x5248, 0x5348,                   /* ADDQ.W #1,A0, SUBQ.W #1,A0 */
+    };
+    for (unsigned i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        setup(ops[i], 0);
+        int clocks = m68000_execute(1);
+        if (clocks != 8) {
+            printf("opcode %04x: %d clocks, expected 8\n", ops[i], clocks);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Use one-bit operations as an independent oracle for ASR D1,D0.
  * Negative operands keep shifting out ones even beyond the operand width. */
 static int check_asr(unsigned size)
@@ -294,6 +316,7 @@ int main(void)
     CHECK(check_asr(0), "ASR.b: result, flags and clocks for all counts");
     CHECK(check_asr(1), "ASR.w: result, flags and clocks for all counts");
     CHECK(check_asr(2), "ASR.l: result, flags and clocks for all counts");
+    CHECK(check_register_clocks(), "long register operations and ADDQ.W/SUBQ.W to An: 8 clocks");
 
     setup(0x80c1, 0);
     m68000_set_reg(M68K_D0, 250901753);
