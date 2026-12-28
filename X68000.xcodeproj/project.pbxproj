@@ -57,6 +57,9 @@
 		07F4C74A2430667D002CF5CA /* scc.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C7102430667C002CF5CA /* scc.c */; };
 		6B41DCAB4A773917A4DB436A /* fuk.c in Sources */ = {isa = PBXBuildFile; fileRef = 3688805A9BB9698C0CA7C07A /* fuk.c */; };
 		177431E8FFDF23412E7B2654 /* fuk_host.c in Sources */ = {isa = PBXBuildFile; fileRef = 1688E9EB88B2A0BF5AD6EB74 /* fuk_host.c */; };
+		D1A5C0010000000000000001 /* windrv.c in Sources */ = {isa = PBXBuildFile; fileRef = D1A5C0020000000000000001 /* windrv.c */; };
+		D1A5C0010000000000000002 /* windrv_fs.c in Sources */ = {isa = PBXBuildFile; fileRef = D1A5C0020000000000000002 /* windrv_fs.c */; };
+		D1A5C0010000000000000005 /* SharedFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A5C0020000000000000005 /* SharedFolder.swift */; };
 		07F4C74C2430667D002CF5CA /* disk_dim.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C7122430667C002CF5CA /* disk_dim.c */; };
 		07F4C7502430667D002CF5CA /* gvram.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C7172430667C002CF5CA /* gvram.c */; };
 		07F4C7522430667D002CF5CA /* rtc.c in Sources */ = {isa = PBXBuildFile; fileRef = 07F4C71E2430667D002CF5CA /* rtc.c */; };
@@ -204,6 +207,11 @@
 		3688805A9BB9698C0CA7C07A /* fuk.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = fuk.c; sourceTree = "<group>"; };
 		D492C194319325F48845DDD2 /* fuk.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = fuk.h; sourceTree = "<group>"; };
 		1688E9EB88B2A0BF5AD6EB74 /* fuk_host.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = fuk_host.c; sourceTree = "<group>"; };
+		D1A5C0020000000000000001 /* windrv.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = windrv.c; sourceTree = "<group>"; };
+		D1A5C0020000000000000002 /* windrv_fs.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = windrv_fs.c; sourceTree = "<group>"; };
+		D1A5C0020000000000000003 /* windrv.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = windrv.h; sourceTree = "<group>"; };
+		D1A5C0020000000000000004 /* windrv_fs.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = windrv_fs.h; sourceTree = "<group>"; };
+		D1A5C0020000000000000005 /* SharedFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedFolder.swift; sourceTree = "<group>"; };
 		07F4C7112430667C002CF5CA /* sysport.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = sysport.h; sourceTree = "<group>"; };
 		07F4C7122430667C002CF5CA /* disk_dim.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = disk_dim.c; sourceTree = "<group>"; };
 		07F4C7132430667C002CF5CA /* dmac.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = dmac.h; sourceTree = "<group>"; };
@@ -349,6 +357,7 @@
 				A6C2954BF421849E30ACD200 /* ControlROM.cpp */,
 				A6C2954BF421849E30ACD201 /* Native.cpp */,
 				07B71D7B243A350500953E25 /* MIDIController.swift */,
+				D1A5C0020000000000000005 /* SharedFolder.swift */,
 				0760DC2924350DDC004CA0CF /* BenchMark.swift */,
 				53A861172E4375CA0056E4DE /* X68ErrorHandling.swift */,
 				53A861182E4375CA0056E4DE /* X68Logger.swift */,
@@ -536,6 +545,10 @@
 				3688805A9BB9698C0CA7C07A /* fuk.c */,
 				D492C194319325F48845DDD2 /* fuk.h */,
 				1688E9EB88B2A0BF5AD6EB74 /* fuk_host.c */,
+				D1A5C0020000000000000001 /* windrv.c */,
+				D1A5C0020000000000000002 /* windrv_fs.c */,
+				D1A5C0020000000000000003 /* windrv.h */,
+				D1A5C0020000000000000004 /* windrv_fs.h */,
 				07F4C7102430667C002CF5CA /* scc.c */,
 				07F4C6EF2430667A002CF5CA /* scc.h */,
 				07F4C6F92430667A002CF5CA /* scsi.c */,
@@ -752,6 +765,9 @@
 				07F4C74A2430667D002CF5CA /* scc.c in Sources */,
 				6B41DCAB4A773917A4DB436A /* fuk.c in Sources */,
 				177431E8FFDF23412E7B2654 /* fuk_host.c in Sources */,
+				D1A5C0010000000000000001 /* windrv.c in Sources */,
+				D1A5C0010000000000000002 /* windrv_fs.c in Sources */,
+				D1A5C0010000000000000005 /* SharedFolder.swift in Sources */,
 				0760DC2B24350DDC004CA0CF /* BenchMark.swift in Sources */,
 				07F8640C242F94BB00CBB224 /* dosio.c in Sources */,
 				07F4C73A2430667D002CF5CA /* tvram.c in Sources */,
@@ -950,6 +966,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 5.0;
 				OTHER_CFLAGS = "";
+				OTHER_LDFLAGS = "-liconv";
 				PRODUCT_BUNDLE_IDENTIFIER = NANKIN.X68000;
 				PRODUCT_MODULE_NAME = X68000;
 				PRODUCT_NAME = MPX68K;
@@ -1001,6 +1018,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 5.0;
 				OTHER_CFLAGS = "";
+				OTHER_LDFLAGS = "-liconv";
 				PRODUCT_BUNDLE_IDENTIFIER = NANKIN.X68000;
 				PRODUCT_MODULE_NAME = X68000;
 				PRODUCT_NAME = MPX68K;

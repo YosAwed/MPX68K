@@ -114,6 +114,20 @@ provenance of the third-party code vendored in this repository.
 - **Author**: Dmitriy Mitrophanskiy
 - **License**: MIT. Full text is in `LICENSES/THIRD_PARTY_NOTICES.txt`.
 
+## Windrv / WindrvXM shared folder device
+
+- **Location**: `X68000 Shared/px68k/x68k/windrv.c`, `windrv_fs.c`
+- **Author**: Written for MPX68K. WinX68k's `WINDRV.C` was not used.
+- **Protocol**: The ports are those used by `WindrvXM.SYS` 0.27 by co, whose
+  documentation declares it CC0. The driver itself is not distributed with
+  MPX68K.
+- **Behaviour followed**: `cfilesystem.cpp` of PiSCSI
+  (<https://github.com/PiSCSI/piscsi>, revision
+  `4f800bae944bbcbc185b47b7ac28ccaf7c94906c`), for drive parameters, answers
+  to IOCTRL and drive control, and the `@` suffix of colliding names.
+  Copyright PI., GIMONS, akuker and PiSCSI contributors, BSD 3-Clause. The
+  notice is reproduced in `LICENSES/THIRD_PARTY_NOTICES.txt`.
+
 ## FUK.java (XEiJ+t) — FLOPPY Ukun support
 
 - **Location**: `X68000 Shared/px68k/x68k/fuk.c` (C port of the protocol

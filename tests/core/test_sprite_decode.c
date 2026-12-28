@@ -60,7 +60,7 @@ RD(MFP_Read) WR(MFP_Write) RD(MIDI_Read) WR(MIDI_Write) RD(PIA_Read) WR(PIA_Writ
 RD(Pal_Read) RD(RTC_Read) WR(RTC_Write) RD(SASI_Read) WR(SASI_Write)
 RD(SCC_Read) WR(SCC_Write) RD(SCSI_Read) WR(SCSI_Write) RD(SRAM_Read) WR(SRAM_Write)
 RD(SysPort_Read) WR(SysPort_Write) RD(TVRAM_Read) WR(TVRAM_Write)
-RD(VCtrl_Read) WR(VCtrl_Write)
+RD(VCtrl_Read) WR(VCtrl_Write) RD(WINDRV_Read) WR(WINDRV_Write)
 BYTE FASTCALL OPM_Read(WORD a) { (void)a; return 0; }
 void FASTCALL OPM_Write(DWORD r, BYTE v) { (void)r; (void)v; }
 void p6logd(const char *fmt, ...) { (void)fmt; }

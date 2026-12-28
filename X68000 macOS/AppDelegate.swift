@@ -982,6 +982,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         saveHDDItem.identifier = NSUserInterfaceItemIdentifier("HDD-save")
         hddMenu.addItem(saveHDDItem)
 
+        // Shared Folder submenu (Windrv)
+        hddMenu.addItem(NSMenuItem.separator())
+        let sharedFolderItem = NSMenuItem(title: "Shared Folder", action: nil, keyEquivalent: "")
+        let sharedFolderMenu = NSMenu(title: "Shared Folder")
+        sharedFolderItem.submenu = sharedFolderMenu
+        let sharedFolderStatusItem = NSMenuItem(title: "Not shared", action: #selector(sharedFolderStatus(_:)), keyEquivalent: "")
+        sharedFolderStatusItem.target = self
+        sharedFolderMenu.addItem(sharedFolderStatusItem)
+        let chooseSharedFolderItem = NSMenuItem(title: "Choose Folder...", action: #selector(chooseSharedFolder(_:)), keyEquivalent: "")
+        chooseSharedFolderItem.target = self
+        sharedFolderMenu.addItem(chooseSharedFolderItem)
+        let stopSharedFolderItem = NSMenuItem(title: "Stop Sharing", action: #selector(stopSharedFolder(_:)), keyEquivalent: "")
+        stopSharedFolderItem.target = self
+        sharedFolderMenu.addItem(stopSharedFolderItem)
+        hddMenu.addItem(sharedFolderItem)
+
         // Add separator before new submenus
         hddMenu.addItem(NSMenuItem.separator())
 
@@ -2996,6 +3012,44 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         }
     }
 
+    // MARK: - Shared Folder (Windrv)
+
+    /// Status line of the Shared Folder submenu; the title is set in validateMenuItem.
+    @objc func sharedFolderStatus(_ sender: Any?) {}
+
+    @objc func chooseSharedFolder(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = "Shared Folder"
+        panel.message = "Choose a folder to use as a read-only drive in Human68k"
+        panel.prompt = "Share"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = SharedFolder.shared.url
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        // A driver that found a folder at boot sees the new one right away.
+        let driverMayBeLoaded = SharedFolder.shared.url != nil
+        guard SharedFolder.shared.share(folder) else {
+            showSimpleAlert(title: "Shared Folder", message: "\"\(folder.lastPathComponent)\" could not be opened.")
+            return
+        }
+        if driverMayBeLoaded { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Reset to use the shared folder?"
+        alert.informativeText = "Human68k adds the drive when it starts. This needs WindrvXM.SYS in CONFIG.SYS (DEVICE = WindrvXM.SYS). Anything not saved in the X68000 is lost by a reset."
+        alert.addButton(withTitle: "Reset Now")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn {
+            gameViewController?.resetSystem(self)
+        }
+    }
+
+    @objc func stopSharedFolder(_ sender: Any?) {
+        SharedFolder.shared.stop()
+    }
+
     // MARK: - SCSI(ID 0) Menu Actions
     @objc func openSCSI0(_ sender: Any?) {
         // Version marker so the log file makes it obvious which build is live.
@@ -3843,6 +3897,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if menuItem.action == #selector(toggleSoftwareKeyboard(_:)) {
             menuItem.state = softwareKeyboardWindowController?.isVisible == true ? .on : .off
             return true
+        }
+        if menuItem.action == #selector(sharedFolderStatus(_:)) {
+            menuItem.title = SharedFolder.shared.url.map { "\($0.lastPathComponent) (read-only)" } ?? "Not shared"
+            menuItem.toolTip = SharedFolder.shared.url?.path
+            return false
+        }
+        if menuItem.action == #selector(stopSharedFolder(_:)) {
+            return SharedFolder.shared.url != nil
         }
         if menuItem.action == #selector(floppyUkunStatus(_:)) {
             menuItem.title = FUK_IsActive() != 0 ? "Status: Connected" : "Status: Not connected"

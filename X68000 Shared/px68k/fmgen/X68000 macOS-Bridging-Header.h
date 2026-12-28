@@ -113,6 +113,9 @@ int FUK_Connect(void);
 void FUK_Disconnect(void);
 int FUK_IsActive(void);
 const char* FUK_GetStatus(void);
+int WINDRV_SetFolder(const char* path);
+void WINDRV_ClearFolder(void);
+int WINDRV_IsActive(void);
 void Memory_SetSCSIMode(void);
 void Memory_ClearSCSIMode(void);
 
