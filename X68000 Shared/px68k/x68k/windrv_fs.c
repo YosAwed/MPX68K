@@ -1,14 +1,17 @@
 // ---------------------------------------------------------------------------------------
-//  WINDRV_FS.C - host folder seen as a Human68k remote drive (read-only)
+//  WINDRV_FS.C - host folder seen as a Human68k remote drive
 //
 //  The guest can only reach what listing the shared folder turns up. A path is
 //  followed one directory at a time: each directory is listed, its names are
 //  converted to Human68k names, and the entry whose converted name matches is
-//  opened relative to the directory. The guest's string is never handed to the
-//  host, "." and ".." are not in the listings, and symbolic links are neither
-//  listed nor followed, so there is no way out of the folder.
+//  opened relative to the directory. "." and ".." are not in the listings, and
+//  symbolic links are neither listed nor followed, so there is no way out of
+//  the folder. Names starting with '.' (.DS_Store and the like) are not listed.
 //
-//  Names starting with '.' (.DS_Store and the like) are not listed either.
+//  Only a new file, directory or name takes its host name from the guest. It
+//  has to read back as the very name that was asked for, which excludes
+//  separators, leading periods and control characters, and it never replaces
+//  something the guest cannot see.
 // ---------------------------------------------------------------------------------------
 
 #ifndef _GNU_SOURCE
@@ -24,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -57,6 +61,7 @@ typedef struct {
 } OpenFile;
 
 static int s_root = -1;
+static int s_writable = 0;
 static char s_label[256];
 static Search s_search[SEARCH_MAX];
 static uint32_t s_nextSearch = 1;
@@ -528,8 +533,19 @@ static int has_wildcard(const Pattern* p)
 	       memchr(p->ext, '?', (size_t)p->extLen) || memchr(p->ext, '*', (size_t)p->extLen);
 }
 
-// Finds the one entry a request names and opens it. Returns a descriptor.
-static int open_entry(const WindrvName* name, WindrvEntry* out)
+// Finds the one entry a request names. Returns its index, or -1.
+static int find_entry(const HostList* list, const Pattern* pat)
+{
+	int i;
+	for (i = 0; i < list->count; i++) {
+		if (match(pat, list->v[i].human)) return i;
+	}
+	return -1;
+}
+
+// Finds the one entry a request names and opens it with O_RDONLY or O_RDWR.
+// Returns a descriptor.
+static int open_entry(const WindrvName* name, int mode, WindrvEntry* out)
 {
 	Pattern pat;
 	HostList list;
@@ -543,10 +559,10 @@ static int open_entry(const WindrvName* name, WindrvEntry* out)
 		close(dir);
 		return WFS_FILENOTFND;
 	}
-	for (i = 0; i < list.count; i++) {
-		if (!match(&pat, list.v[i].human)) continue;
+	i = find_entry(&list, &pat);
+	if (i >= 0) {
 		// O_NONBLOCK: it may have become a FIFO since it was listed
-		fd = openat(dir, list.v[i].host, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+		fd = openat(dir, list.v[i].host, mode | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 		if (fd < 0) {
 			fd = errno == ENOENT ? WFS_FILENOTFND : WFS_CANTACCESS;
 		} else if (fstat(fd, &st) != 0 || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
@@ -555,7 +571,6 @@ static int open_entry(const WindrvName* name, WindrvEntry* out)
 		} else {
 			fill_entry(&st, list.v[i].human, out);
 		}
-		break;
 	}
 	list_free(&list);
 	close(dir);
@@ -592,6 +607,7 @@ int WindrvFs_SetRoot(const char* path)
 	if (fd < 0) return 0;
 	WindrvFs_ClearRoot();
 	s_root = fd;
+	s_writable = 0;
 	end = path + strlen(path);
 	while (end > path && end[-1] == '/') end--;
 	for (base = end; base > path && base[-1] != '/'; base--) {}
@@ -607,11 +623,37 @@ void WindrvFs_ClearRoot(void)
 	WindrvFs_Reset();
 	if (s_root >= 0) close(s_root);
 	s_root = -1;
+	s_writable = 0;
 }
 
 int WindrvFs_HasRoot(void)
 {
 	return s_root >= 0;
+}
+
+void WindrvFs_SetWritable(int writable)
+{
+	s_writable = s_root >= 0 && writable;
+}
+
+int WindrvFs_IsWritable(void)
+{
+	return s_writable;
+}
+
+uint64_t WindrvFs_FreeSpace(void)
+{
+	struct statvfs v;
+
+	if (s_root < 0 || fstatvfs(s_root, &v) != 0) return 0;
+	return (uint64_t)v.f_bavail * v.f_frsize;
+}
+
+// What stands in the way of a change, or 0
+static int check_writable(void)
+{
+	if (s_root < 0) return WFS_FATAL_MEDIAOFFLINE;
+	return s_writable ? 0 : WFS_FATAL_WRITEPROTECT;
 }
 
 // -----------------------------------------------------------------------
@@ -630,7 +672,7 @@ int WindrvFs_CheckDir(const WindrvName* name)
 int WindrvFs_GetAttr(const WindrvName* name)
 {
 	WindrvEntry e;
-	int fd = open_entry(name, &e);
+	int fd = open_entry(name, O_RDONLY, &e);
 
 	if (fd < 0) return fd;
 	close(fd);
@@ -751,23 +793,31 @@ static OpenFile* file_find(uint32_t key)
 	return NULL;
 }
 
-int WindrvFs_Open(uint32_t key, const WindrvName* name, WindrvEntry* out)
+static OpenFile* file_free(void)
+{
+	int i;
+	for (i = 0; i < FILE_MAX; i++) {
+		if (!s_file[i].key) return &s_file[i];
+	}
+	return NULL;
+}
+
+int WindrvFs_Open(uint32_t key, const WindrvName* name, int forWriting, WindrvEntry* out)
 {
 	OpenFile* f;
-	int i, fd;
+	int fd;
 
 	if (key == 0) return WFS_INVALIDPRM;
+	if (forWriting && (fd = check_writable()) != 0) return fd;
 	// The guest reuses an FCB only once it is done with the file it held.
 	WindrvFs_Close(key);
-	fd = open_entry(name, out);
+	fd = open_entry(name, forWriting ? O_RDWR : O_RDONLY, out);
 	if (fd < 0) return fd;
 	if (out->attr & WFS_ATTR_DIRECTORY) {
 		close(fd);
 		return WFS_CANTACCESS;
 	}
-	for (f = NULL, i = 0; i < FILE_MAX && !f; i++) {
-		if (!s_file[i].key) f = &s_file[i];
-	}
+	f = file_free();
 	if (!f) {
 		close(fd);
 		return WFS_OVEROPENED;
@@ -807,4 +857,363 @@ int WindrvFs_Size(uint32_t key)
 	if (!f) return WFS_NOTOPENED;
 	if (fstat(f->fd, &st) != 0) return WFS_INVALIDFUNC;
 	return st.st_size > 0x7fffffff ? 0x7fffffff : (int)st.st_size;
+}
+
+// -----------------------------------------------------------------------
+//   Changes
+// -----------------------------------------------------------------------
+
+// Error of a failed call that would have added something
+static int add_error(int other)
+{
+	return errno == ENOSPC || errno == EDQUOT ? WFS_DISKFULL : other;
+}
+
+static int utf8_encode(uint32_t cp, char* out)
+{
+	if (cp < 0x80) { out[0] = (char)cp; return 1; }
+	if (cp < 0x800) {
+		out[0] = (char)(0xc0 | (cp >> 6));
+		out[1] = (char)(0x80 | (cp & 0x3f));
+		return 2;
+	}
+	out[0] = (char)(0xe0 | (cp >> 12));
+	out[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+	out[2] = (char)(0x80 | (cp & 0x3f));
+	return 3;
+}
+
+// Converts Shift-JIS to UTF-8. Returns the length, or -1.
+static int to_host(const uint8_t* s, int len, char* out)
+{
+	static iconv_t cd = (iconv_t)-1;
+	int i, n = 0;
+
+	for (i = 0; i < len; ) {
+		if (s[i] < 0x80) {
+			out[n++] = (char)s[i++];
+		} else if (s[i] >= 0xa1 && s[i] <= 0xdf) {
+			n += utf8_encode(0xff61u + s[i++] - 0xa1u, out + n);
+		} else {
+			char *pi = (char*)s + i, *po = out + n;
+			size_t ni = 2, no = 4;
+
+			if (!sjis_lead(s[i]) || i + 1 >= len) return -1;
+			if (cd == (iconv_t)-1) {
+				cd = iconv_open("UTF-8", "CP932");
+				if (cd == (iconv_t)-1) return -1;
+			}
+			iconv(cd, NULL, NULL, NULL, NULL);
+			if (iconv(cd, &pi, &ni, &po, &no) != 0 || ni != 0) return -1;
+			n = (int)(po - out);
+			i += 2;
+		}
+	}
+	return n;
+}
+
+#define HOST_NAME_SIZE (WFS_NAME_SIZE * 3 + 4)
+
+// Host name for something new. Returns 0 if there is none that would be listed
+// under the name the guest gave.
+static int new_name(const WindrvName* name, char host[HOST_NAME_SIZE])
+{
+	Pattern pat;
+	uint8_t want[WFS_NAME_SIZE], back[WFS_NAME_SIZE];
+	int n;
+
+	make_pattern(name, &pat);
+	if (pat.stemLen == 0) return 0;
+	// make_pattern folds; the case the guest gave is kept
+	memcpy(want, name->name, 8);
+	if (pat.stemLen > 8) memcpy(want + 8, name->add, (size_t)pat.stemLen - 8);
+	n = pat.stemLen;
+	if (pat.extLen) {
+		want[n++] = '.';
+		memcpy(want + n, name->ext, (size_t)pat.extLen);
+		n += pat.extLen;
+	} else if (memchr(want, '.', (size_t)n)) {
+		return 0;	// would be split differently
+	}
+	want[n] = '\0';
+	if (memchr(want, 0, (size_t)n)) return 0;
+	n = to_host(want, n, host);
+	if (n < 0) return 0;
+	host[n] = '\0';
+	return WindrvFs_ConvertName(host, -1, back) == 1 && strcmp((char*)back, (char*)want) == 0;
+}
+
+// The directory of a request, its contents, and the entry the request names
+typedef struct {
+	int dir;
+	HostList list;
+	int index;		// -1: no such entry
+	struct stat st;		// of the entry
+} Target;
+
+static void target_free(Target* t)
+{
+	list_free(&t->list);
+	close(t->dir);
+}
+
+static int target_find(const WindrvName* name, Target* t)
+{
+	Pattern pat;
+	int isRoot;
+
+	t->dir = open_path(name, &isRoot);
+	if (t->dir < 0) return t->dir;
+	make_pattern(name, &pat);
+	if (pat.stemLen == 0 || has_wildcard(&pat) || !list_dir(t->dir, &t->list)) {
+		close(t->dir);
+		return WFS_INVALIDPATH;
+	}
+	t->index = find_entry(&t->list, &pat);
+	if (t->index >= 0 && fstatat(t->dir, t->list.v[t->index].host, &t->st, AT_SYMLINK_NOFOLLOW) != 0)
+		t->index = -1;
+	return 0;
+}
+
+int WindrvFs_Create(uint32_t key, const WindrvName* name, uint8_t attr, int overwrite, WindrvEntry* out)
+{
+	Target t;
+	OpenFile* f;
+	struct stat st;
+	char host[HOST_NAME_SIZE];
+	uint8_t human[WFS_NAME_SIZE];
+	int fd, r = check_writable();
+
+	if (r) return r;
+	if (key == 0) return WFS_INVALIDPRM;
+	if (attr & (WFS_ATTR_DIRECTORY | WFS_ATTR_VOLUME)) return WFS_CANTACCESS;
+	WindrvFs_Close(key);
+	f = file_free();	// before anything is emptied
+	if (!f) return WFS_OVEROPENED;
+	r = target_find(name, &t);
+	if (r) return r;
+
+	if (t.index >= 0) {
+		if (!overwrite) r = WFS_FILEEXIST;
+		else if (!S_ISREG(t.st.st_mode) || !(t.st.st_mode & S_IWUSR)) r = WFS_CANTACCESS;
+		if (r) {
+			target_free(&t);
+			return r;
+		}
+		memcpy(human, t.list.v[t.index].human, sizeof(human));
+		fd = openat(t.dir, t.list.v[t.index].host, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	} else {
+		if (!new_name(name, host)) {
+			target_free(&t);
+			return WFS_INVALIDPATH;
+		}
+		WindrvFs_ConvertName(host, -1, human);
+		// O_EXCL: something hidden from the guest may have the name
+		fd = openat(t.dir, host, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+	}
+	r = fd < 0 ? add_error(WFS_CANTACCESS) : 0;
+	target_free(&t);
+	if (r) return r;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_size && ftruncate(fd, 0) != 0)) {
+		close(fd);
+		return WFS_CANTACCESS;
+	}
+	if (attr & WFS_ATTR_READONLY) fchmod(fd, st.st_mode & 0555);
+	fstat(fd, &st);
+	fill_entry(&st, human, out);
+	f->key = key;
+	f->fd = fd;
+	return 0;
+}
+
+int WindrvFs_Write(uint32_t key, uint32_t pos, const uint8_t* buf, uint32_t size)
+{
+	OpenFile* f = file_find(key);
+	uint32_t done = 0;
+	int r = check_writable();
+
+	if (r) return r;
+	if (!f) return WFS_NOTOPENED;
+	// Human68k's sizes and results are signed
+	if (pos > 0x7fffffff) return WFS_CANTSEEK;
+	if (size > 0x7fffffff - pos) size = 0x7fffffff - pos;
+	while (done < size) {
+		ssize_t n = pwrite(f->fd, buf + done, size - done, (off_t)pos + done);
+		if (n > 0) {
+			done += (uint32_t)n;
+		} else if (n == 0 || errno != EINTR) {
+			if (n < 0 && !done && errno != ENOSPC && errno != EDQUOT) return WFS_CANTWRITE;
+			break;
+		}
+	}
+	return (int)done;
+}
+
+int WindrvFs_Truncate(uint32_t key, uint32_t size)
+{
+	OpenFile* f = file_find(key);
+	int r = check_writable();
+
+	if (r) return r;
+	if (!f) return WFS_NOTOPENED;
+	if (size > 0x7fffffff) return WFS_CANTSEEK;
+	return ftruncate(f->fd, (off_t)size) == 0 ? 0 : add_error(WFS_CANTWRITE);
+}
+
+int WindrvFs_SetTime(uint32_t key, uint16_t date, uint16_t time)
+{
+	OpenFile* f = file_find(key);
+	struct timespec ts[2];
+	struct tm tm;
+	int r = check_writable();
+
+	if (r) return r;
+	if (!f) return WFS_NOTOPENED;
+	memset(&tm, 0, sizeof(tm));
+	tm.tm_year = (date >> 9) + 80;
+	tm.tm_mon = ((date >> 5) & 15) - 1;
+	tm.tm_mday = date & 31;
+	tm.tm_hour = time >> 11;
+	tm.tm_min = (time >> 5) & 63;
+	tm.tm_sec = (time & 31) * 2;
+	tm.tm_isdst = -1;
+	if (tm.tm_mon < 0 || tm.tm_mon > 11 || tm.tm_mday < 1 ||
+	    tm.tm_hour > 23 || tm.tm_min > 59 || tm.tm_sec > 59) return WFS_INVALIDPRM;
+	memset(ts, 0, sizeof(ts));
+	ts[0].tv_nsec = UTIME_OMIT;
+	ts[1].tv_sec = mktime(&tm);
+	return futimens(f->fd, ts) == 0 ? 0 : WFS_CANTWRITE;
+}
+
+int WindrvFs_MakeDir(const WindrvName* name)
+{
+	Target t;
+	char host[HOST_NAME_SIZE];
+	int r = check_writable();
+
+	if (!r) r = target_find(name, &t);
+	if (r) return r;
+	if (t.index >= 0) r = WFS_DIRALREADY;
+	else if (!new_name(name, host)) r = WFS_INVALIDPATH;
+	else if (mkdirat(t.dir, host, 0777) != 0)
+		r = errno == EEXIST ? WFS_DIRALREADY : add_error(WFS_CANTACCESS);
+	target_free(&t);
+	return r;
+}
+
+// Finder leaves .DS_Store in folders it has shown. The guest cannot see it, so
+// a directory holding nothing else counts as empty.
+static void remove_finder_file(int dir, const char* host)
+{
+	int fd = openat(dir, host, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	int only = 1;
+	DIR* d;
+	struct dirent* e;
+
+	if (fd < 0) return;
+	d = fdopendir(fd);
+	if (!d) {
+		close(fd);
+		return;
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && strcmp(e->d_name, ".DS_Store")) only = 0;
+	}
+	if (only) unlinkat(dirfd(d), ".DS_Store", 0);
+	closedir(d);
+}
+
+int WindrvFs_RemoveDir(const WindrvName* name)
+{
+	Target t;
+	int r = check_writable();
+
+	if (!r) r = target_find(name, &t);
+	if (r) return r;
+	if (t.index < 0 || !S_ISDIR(t.st.st_mode)) {
+		r = WFS_DIRNOTFND;
+	} else if (!(t.st.st_mode & S_IWUSR)) {
+		r = WFS_CANTDELETE;
+	} else {
+		const char* host = t.list.v[t.index].host;
+		if (unlinkat(t.dir, host, AT_REMOVEDIR) != 0) {
+			remove_finder_file(t.dir, host);
+			if (unlinkat(t.dir, host, AT_REMOVEDIR) != 0) r = WFS_CANTDELETE;
+		}
+	}
+	target_free(&t);
+	return r;
+}
+
+int WindrvFs_Delete(const WindrvName* name)
+{
+	Target t;
+	int r = check_writable();
+
+	if (!r) r = target_find(name, &t);
+	if (r) return r;
+	if (t.index < 0) r = WFS_FILENOTFND;
+	// The host would delete a read-only file; Human68k does not.
+	else if (!S_ISREG(t.st.st_mode) || !(t.st.st_mode & S_IWUSR) ||
+	         unlinkat(t.dir, t.list.v[t.index].host, 0) != 0) r = WFS_CANTDELETE;
+	target_free(&t);
+	return r;
+}
+
+int WindrvFs_Rename(const WindrvName* from, const WindrvName* to)
+{
+	Target a, b;
+	struct stat st;
+	char host[HOST_NAME_SIZE];
+	int r = check_writable();
+
+	if (!r) r = target_find(from, &a);
+	if (r) return r;
+	r = target_find(to, &b);
+	if (r) {
+		target_free(&a);
+		return r;
+	}
+	if (a.index < 0) {
+		r = WFS_FILENOTFND;
+	} else if (!(a.st.st_mode & S_IWUSR)) {
+		r = WFS_CANTRENAME;
+	} else if (!new_name(to, host)) {
+		r = WFS_INVALIDPATH;
+	} else if (b.index >= 0 && (b.st.st_dev != a.st.st_dev || b.st.st_ino != a.st.st_ino)) {
+		r = WFS_CANTRENAME;
+	// The name may belong to something hidden, or, when only the case
+	// changes, to the entry itself.
+	} else if (fstatat(b.dir, host, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+	           (st.st_dev != a.st.st_dev || st.st_ino != a.st.st_ino)) {
+		r = WFS_CANTRENAME;
+	} else if (renameat(a.dir, a.list.v[a.index].host, b.dir, host) != 0) {
+		r = add_error(WFS_CANTRENAME);
+	}
+	target_free(&a);
+	target_free(&b);
+	return r;
+}
+
+int WindrvFs_SetAttr(const WindrvName* name, uint8_t attr)
+{
+	WindrvEntry e;
+	struct stat st;
+	int fd, r = check_writable();
+
+	if (r) return r;
+	if (attr & WFS_ATTR_VOLUME) return WFS_CANTACCESS;
+	fd = open_entry(name, O_RDONLY, &e);
+	if (fd < 0) return fd;
+	r = e.attr;
+	// Without write permission a host directory could not be added to
+	if (!(e.attr & WFS_ATTR_DIRECTORY) && ((e.attr ^ attr) & WFS_ATTR_READONLY)) {
+		if (fstat(fd, &st) != 0 ||
+		    fchmod(fd, (attr & WFS_ATTR_READONLY) ? st.st_mode & 0555 : (st.st_mode & 0777) | S_IWUSR) != 0)
+			r = WFS_CANTACCESS;
+		else
+			r ^= WFS_ATTR_READONLY;
+	}
+	close(fd);
+	return r;
 }

@@ -219,7 +219,9 @@ static void test_commands(const char *mode)
     CHECK(request(0x4b) == 0 && peek32(REQ + 18) == (u32)-6, "$4B close again");
 
     set_name("\\", "HELLO", "TXT");
-    poke16(FCB + 14, 2);
+    poke8(FCB + 14, 1);
+    CHECK(request(0x4a) == 0x700d, "$4A write only: write protected");
+    poke8(FCB + 14, 2);
     poke32(REQ + 18, 0x12345678);
     CHECK(request(0x4a) == 0x700d && peek32(REQ + 18) == 0x12345678, "$4A for writing: write protected, request kept for a retry");
     CHECK(request(0x45) == 0x700d, "$45 delete: write protected");
@@ -243,6 +245,100 @@ static void test_commands(const char *mode)
     poke8(REQ + 1, 0);
     poke32(REQ + 14, 0x00bffff0);
     CHECK(request(0x41) == 0 && peek32(REQ + 18) == (u32)-14, "a name running out of memory is refused");
+}
+
+static char g_dir[512];
+static long host_size(const char *rel)
+{
+    char path[600];
+    struct stat st;
+    snprintf(path, sizeof(path), "%s/%s", g_dir, rel);
+    return lstat(path, &st) == 0 ? (long)st.st_size : -1;
+}
+
+static void test_writing(void)
+{
+    char path[600];
+    FILE *f;
+    u32 i, stamp = ((21u << 9 | 3 << 5 | 4) << 16) | (5 << 11 | 6 << 5 | 7);
+    int ok;
+
+    WINDRV_SetWritable(1);
+    clear_request();
+    poke32(REQ + 14, BUF);
+    CHECK(request(0x50) == 0 && peek16(BUF) > 0 && peek32(REQ + 18) == peek16(BUF) * 32768u, "$50 free space");
+    CHECK(request(0x51) == 0 && peek8(REQ + 13) == 0x42, "$51 not write protected");
+
+    for (i = 0; i < 96; i++) poke8(FCB + i, 0);
+    set_name("\\", "MADE", "BIN");
+    poke8(REQ + 13, 0x20);
+    poke16(FCB + 14, 0x03a5);     /* what Human68k passes; +15 is not ours */
+    poke32(REQ + 22, FCB);
+    poke32(REQ + 18, 0);
+    CHECK(request(0x49) == 0 && peek32(REQ + 18) == 0 && peek16(FCB + 14) == 0x03a5 && host_size("MADE.BIN") == 0, "$49 create");
+    for (i = 0; i < 150000; i++) poke8(BUF + i, i * 11 + (i >> 9));
+    poke32(REQ + 14, BUF);
+    poke32(REQ + 18, 150000);
+    CHECK(request(0xcd) == 0 && peek32(REQ + 18) == 150000 && peek32(FCB + 6) == 150000 && peek32(FCB + 64) == 150000,
+          "$4D write (with verify) from an odd address");
+    snprintf(path, sizeof(path), "%s/MADE.BIN", g_dir);
+    f = fopen(path, "rb");
+    for (ok = f != NULL, i = 0; ok && i < 150000; i++) ok = fgetc(f) == (BYTE)(i * 11 + (i >> 9));
+    if (f) fclose(f);
+    CHECK(ok && host_size("MADE.BIN") == 150000, "$4D contents on the host");
+    poke32(REQ + 14, 0x00e80000);
+    poke32(REQ + 18, 16);
+    CHECK(request(0x4d) == 0 && peek32(REQ + 18) == (u32)-14, "$4D refuses to read registers");
+    poke32(REQ + 14, 0x00e7fff8);
+    poke32(REQ + 18, 16);
+    CHECK(request(0x4d) == 0 && peek32(REQ + 18) == (u32)-14 && host_size("MADE.BIN") == 150000, "$4D checks the whole buffer first");
+    poke32(FCB + 6, 1000);
+    poke32(REQ + 18, 0);
+    CHECK(request(0x4d) == 0 && peek32(REQ + 18) == 0 && peek32(FCB + 64) == 1000 && host_size("MADE.BIN") == 1000, "$4D size 0 truncates");
+    poke32(REQ + 18, stamp);
+    CHECK(request(0x4f) == 0 && peek32(REQ + 18) == 0, "$4F set time");
+    poke32(REQ + 18, 0);
+    CHECK(request(0x4f) == 0 && peek32(REQ + 18) == stamp, "$4F reads it back");
+    request(0x4b);
+    set_name("\\", "MADE", "BIN");
+    poke16(FCB + 14, 0x0000);
+    poke32(FCB + 6, 0);
+    CHECK(request(0x4a) == 0 && peek32(REQ + 18) == 0 && ((peek16(FCB + 60) << 16) | peek16(FCB + 58)) == stamp, "$4A for reading; time survives closing");
+    poke32(REQ + 14, BUF);
+    poke32(REQ + 18, 4);
+    CHECK(request(0x4d) == 0 && peek32(REQ + 18) == (u32)-19, "$4D not through a file opened for reading");
+    request(0x4b);
+    set_name("\\", "MADE", "BIN");
+    poke16(FCB + 14, 0x0200);
+    CHECK(request(0x4a) == 0 && peek32(REQ + 18) == 0, "$4A for reading and writing");
+    poke32(FCB + 6, 1000);
+    poke32(REQ + 14, BUF);
+    poke32(REQ + 18, 4);
+    CHECK(request(0x4d) == 0 && peek32(REQ + 18) == 4 && host_size("MADE.BIN") == 1004, "$4D appends");
+    request(0x4b);
+    set_name("\\", "MADE", "BIN");
+    poke32(REQ + 18, 0);
+    poke8(REQ + 13, 0x20);
+    CHECK(request(0x49) == 0 && peek32(REQ + 18) == (u32)-80 && host_size("MADE.BIN") == 1004, "$49 _NEWFILE does not replace");
+    poke32(REQ + 18, 1);
+    CHECK(request(0x49) == 0 && peek32(REQ + 18) == 0 && host_size("MADE.BIN") == 0, "$49 _CREATE does");
+    request(0x4b);
+
+    poke8(REQ + 13, 0x21);
+    CHECK(request(0x46) == 0 && peek32(REQ + 18) == 0x21, "$46 set attribute");
+    CHECK(request(0x45) == 0 && peek32(REQ + 18) == (u32)-21, "$45 not a read-only file");
+    poke8(REQ + 13, 0x20);
+    CHECK(request(0x46) == 0 && peek32(REQ + 18) == 0x20, "$46 clear attribute");
+    for (i = 0; i < 88; i++) poke8(NAME + 0x80 + i, peek8(NAME + i));
+    poke8(NAME + 0x80 + 67, 'F');
+    poke32(REQ + 18, NAME + 0x80);
+    CHECK(request(0x44) == 0 && peek32(REQ + 18) == 0 && host_size("MADE.BIN") < 0 && host_size("FADE.BIN") == 0, "$44 rename");
+    set_name("\\", "FADE", "BIN");
+    CHECK(request(0x45) == 0 && peek32(REQ + 18) == 0 && host_size("FADE.BIN") < 0, "$45 delete");
+    set_name("\\SUB\\", "DEEP", "");
+    CHECK(request(0x42) == 0 && peek32(REQ + 18) == 0 && host_size("SUB/DEEP") >= 0, "$42 make directory");
+    CHECK(request(0x43) == 0 && peek32(REQ + 18) == 0 && host_size("SUB/DEEP") < 0, "$43 remove directory");
+    WINDRV_SetWritable(0);
 }
 
 static void test_ports(void)
@@ -294,9 +390,12 @@ int main(void)
 
     CHECK(WINDRV_SetFolder(dir) && WINDRV_IsActive(), "share a folder");
     g_compat = 0;
+    snprintf(g_dir, sizeof(g_dir), "%s", dir);
     test_commands("WindrvXM");
+    test_writing();
     g_compat = 1;
     test_commands("Windrv compatible");
+    test_writing();
     test_ports();
 
     free(MEM);

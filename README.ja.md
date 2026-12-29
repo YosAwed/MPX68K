@@ -31,7 +31,7 @@ MPX68K は、C で書かれた低レベルのエミュレーションコード�
 - **SCSI ハードディスク**: 外付け CZ-6BS1 互換の SCSI 起動（ID 0）と、**HDD → SCSI Devices** による ID 1〜6 のデータディスク増設に対応。バスは実行中に切替可能で、Human68k のツール（`FORMAT.X`、`SWITCH.X`、`HDID.X`）がボードを認識します
 - **SCSI-U（すかじーUくん）**: SCSI-U USB アダプタ経由で実機の SCSI デバイスを使用
 - **ふろっぴU君（FLOPPY Ukun）**: TNB製作所の USB FDC ユニット「ふろっぴU君」経由で、実物の 5 インチフロッピーディスクを読み書き
-- **共有フォルダ**: `WindrvXM.SYS`（Windrv 互換）経由で、Mac のフォルダを Human68k の読み取り専用ドライブとして使用
+- **共有フォルダ**: `WindrvXM.SYS`（Windrv 互換）経由で、Mac のフォルダを Human68k のドライブとして使用（書き込みを許可するまでは読み取り専用）
 - **HDD イメージ作成**: 空の SASI（`.hdf`）または SCSI（`.hds`、100 MB / 250 MB / 500 MB / 1 GB）イメージをアプリから作成し、Human68k 上の `FORMAT.X` で初期化
 - **ディスク状態の管理**: 自動マウントモード（Disabled / Restore Last Session / Smart Load / Manual）と、状態の保存・復元・確認
 - **どこからでも開ける**: サンドボックスが許すフォルダならどこにあるディスクイメージでも開けます（Finder でのダブルクリック、ドラッグ＆ドロップ、ファイル選択パネル）。iCloud 上のイメージは先にダウンロードしてから読み込みます
@@ -161,7 +161,7 @@ macOS ターゲットは Musashi を直接ビルドします。C68K は比較用
 - **SASI Drives → HD0–HD14 → Open… / Eject**: SASI バス接続時に各スロット（`slot = ID × 2 + unit`）へ個別のイメージをマウント・取り外し。Human68k で HD1〜HD14 を使うには SRAM（`$ED005A`、`SWITCH.X` 等）で SASI HDD 台数を増やす必要があります
 - **Create Empty HDD…**: HD0 用の空の `.hdf` イメージを作成（あとで Human68k 上の `FORMAT.X` で初期化）
 - **Save HDD**（⇧⌘S）: マウント中のすべての HDD スロットの未保存書き込みをファイルへ書き戻し
-- **Shared Folder → Choose Folder… / Stop Sharing**: Human68k からドライブとして見える Mac のフォルダを選択・解除（[共有フォルダ](#共有フォルダ)を参照）
+- **Shared Folder → Choose Folder… / Allow Writing / Stop Sharing**: Human68k からドライブとして見える Mac のフォルダの選択、書き込みの許可、解除（[共有フォルダ](#共有フォルダ)を参照）
 - **Storage Bus Mode → SASI / SCSI / SCSI-U**: ハードディスクのバスを実行中に切替
 - **SCSI Devices → Open SCSI (ID 0–6)… / Eject SCSI (ID 0–6)**: 外付け SCSI 起動ディスク（ID 0）およびデータディスク（ID 1〜6）の管理
 - **SCSI Devices → Create Empty SCSI HDD…**: 空の `.hds` イメージ（100 MB〜1 GB）を作成し、SCSI ID 0 としてマウントしてリセット。空のイメージのときはフロッピーから起動するので、そこで `FORMAT.X` を実行できます
@@ -371,13 +371,15 @@ MPX68K は SASI モードの SRAM の状態をリセット後も保持するた�
 
 ### 共有フォルダ
 
-Mac のフォルダを Human68k のドライブとして使えます。読み取り専用です。
+Mac のフォルダを Human68k のドライブとして使えます。書き込みを許可するまでは読み取り専用です。
 
 1. 起動ディスクに `WindrvXM.SYS`（co 氏作、MPX68K には付属しません）を入れ、`CONFIG.SYS` に `DEVICE = WindrvXM.SYS` を追加します。
 2. **HDD → Shared Folder → Choose Folder…** でフォルダを選び、リセットします。割り当てられたドライブ名はドライバが表示します。選んだフォルダは次回起動時にも使われます。
 
 - Human68k のファイル名は 18 バイト＋拡張子 3 バイトです。長い名前は切り詰め、Shift-JIS にない文字は `_` に置き換えます。その結果同じ名前になるものには `@0`、`@1` などを付けます。
 - `.` で始まるファイルとシンボリックリンクは表示しません。フォルダの外には出られません。
+- **HDD → Shared Folder → Allow Writing** を選ぶと、Human68k からフォルダ内のファイルを作成・上書き・改名・削除できます。すぐに反映され、次回起動時にも引き継がれます。フォルダを選び直すと読み取り専用に戻ります。削除したファイルはゴミ箱に入りません。
+- 短縮された名前で見えているファイルを上書きしても、Mac 側の長い名前は残ります。ただし、元のファイルを削除・改名してから新しく書き出すソフトでは、短い名前になります。
 - ドライバの組み込み時に CTRL を押していると Windrv 互換モードになります。こちらでも使えます。
 
 ### 画面回転（縦モード）

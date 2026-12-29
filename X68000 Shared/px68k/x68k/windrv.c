@@ -21,6 +21,7 @@
 #define HANDLE_DONE 1
 #define RAM_END     0x00c00000	// requests, names and FCBs live in main memory
 #define BUFFER_END  0x00e80000	// file data may also go straight to video memory
+#define ROM_START   0x00f00000	// ... and be written from ROM
 
 #define SECTORS_PER_CLUSTER 64
 #define BYTES_PER_SECTOR    512
@@ -129,7 +130,34 @@ static int do_nfiles(DWORD req)
 	return r;
 }
 
+static void put_fcb(DWORD fcb, const WindrvEntry* e)
+{
+	Memory_WriteB(fcb + 47, e->attr);
+	put_word(fcb + 58, e->time);
+	put_word(fcb + 60, e->date);
+	put_long(fcb + 64, e->size);
+}
+
 static int do_open(DWORD req)
+{
+	WindrvName name;
+	WindrvEntry e;
+	DWORD fcb = get_ptr(req + 22, 96);
+	int r, writing = 0;
+
+	if (!fcb || !get_name(req + 14, &name)) return WFS_INVALIDPRM;
+	switch (Memory_ReadB(fcb + 14) & 0x0f) {	// access mode: a byte, seen on Human68k 3.02
+	case 0: break;
+	case 1: case 2: writing = 1; break;
+	default: return WFS_ILLEGALMOD;
+	}
+	r = WindrvFs_Open(fcb, &name, writing, &e);
+	if (r < 0) return r;
+	put_fcb(fcb, &e);
+	return 0;
+}
+
+static int do_create(DWORD req)
 {
 	WindrvName name;
 	WindrvEntry e;
@@ -137,17 +165,11 @@ static int do_open(DWORD req)
 	int r;
 
 	if (!fcb || !get_name(req + 14, &name)) return WFS_INVALIDPRM;
-	switch (Memory_ReadB(fcb + 15) & 0x0f) {	// low byte of the mode word
-	case 0: break;
-	case 1: case 2: return WFS_FATAL_WRITEPROTECT;
-	default: return WFS_ILLEGALMOD;
-	}
-	r = WindrvFs_Open(fcb, &name, &e);
+	// Offset 18 is zero for _NEWFILE, which must not replace a file.
+	r = WindrvFs_Create(fcb, &name, Memory_ReadB(req + 13), get_long(req + 18) != 0, &e);
 	if (r < 0) return r;
-	Memory_WriteB(fcb + 47, e.attr);
-	put_word(fcb + 58, e.time);
-	put_word(fcb + 60, e.date);
-	put_long(fcb + 64, e.size);
+	put_fcb(fcb, &e);
+	put_long(fcb + 6, 0);	// the mode is 3 already: created, read and write
 	return 0;
 }
 
@@ -178,6 +200,42 @@ static int do_read(DWORD req)
 	return (int)total;
 }
 
+static int do_write(DWORD req)
+{
+	static BYTE buf[0x10000];
+	DWORD fcb = get_ptr(req + 22, 96);
+	DWORD src = get_long(req + 14) & 0x00ffffff;
+	DWORD left = get_long(req + 18);
+	DWORD end = src < BUFFER_END ? BUFFER_END : 0x01000000;
+	DWORD pos, total = 0;
+	int r;
+
+	if (!fcb) return WFS_INVALIDPRM;
+	pos = get_long(fcb + 6);
+	if (left == 0) {	// cut the file off here
+		r = WindrvFs_Truncate(fcb, pos);
+		if (r == 0) put_long(fcb + 64, pos);
+		return r;
+	}
+	// Reading registers could have side effects
+	if ((src >= BUFFER_END && src < ROM_START) || left > end - src) return WFS_INVALIDPRM;
+	while (left > 0) {
+		DWORD n = left < sizeof(buf) ? left : (DWORD)sizeof(buf);
+
+		get_bytes(src, buf, (int)n);
+		r = WindrvFs_Write(fcb, pos, buf, n);
+		if (r < 0) return total ? (int)total : r;
+		src += (DWORD)r;
+		pos += (DWORD)r;
+		total += (DWORD)r;
+		left -= (DWORD)r;
+		put_long(fcb + 6, pos);
+		if (pos > get_long(fcb + 64)) put_long(fcb + 64, pos);
+		if ((DWORD)r < n) break;	// disk full
+	}
+	return (int)total;
+}
+
 static int do_seek(DWORD req)
 {
 	DWORD fcb = get_ptr(req + 22, 96);
@@ -203,20 +261,33 @@ static int do_timestamp(DWORD req)
 	DWORD fcb = get_ptr(req + 22, 96);
 
 	if (!fcb) return WFS_INVALIDPRM;
-	if (get_long(req + 18) != 0) return WFS_FATAL_WRITEPROTECT;
+	if (get_long(req + 18) != 0) {
+		WORD date = get_word(req + 18), time = get_word(req + 20);
+		int r = WindrvFs_SetTime(fcb, date, time);
+
+		if (r < 0) return r;
+		put_word(fcb + 58, time);
+		put_word(fcb + 60, date);
+		return 0;
+	}
 	return (int)(((DWORD)get_word(fcb + 60) << 16) | get_word(fcb + 58));
 }
 
 static int do_capacity(DWORD req)
 {
+	const DWORD cluster = SECTORS_PER_CLUSTER * BYTES_PER_SECTOR;
 	DWORD p = get_ptr(req + 14, 8);
+	uint64_t n = 0;
 
 	if (!p) return WFS_INVALIDPRM;
-	put_word(p, 0);			// free clusters: the drive is read-only
+	// 65535 clusters of 32 KB, just short of 2 GB, are the most there can be
+	if (WindrvFs_IsWritable()) n = WindrvFs_FreeSpace() / cluster;
+	if (n > 0xffff) n = 0xffff;
+	put_word(p, (WORD)n);
 	put_word(p + 2, 0xffff);
 	put_word(p + 4, SECTORS_PER_CLUSTER);
 	put_word(p + 6, BYTES_PER_SECTOR);
-	return 0;
+	return (int)((DWORD)n * cluster);
 }
 
 static int do_drive_control(DWORD req)
@@ -225,8 +296,9 @@ static int do_drive_control(DWORD req)
 
 	switch (Memory_ReadB(req + 13)) {
 	case 0: case 9:
-		// eject inhibited, then write protected + inserted, or not ready
-		status = WindrvFs_HasRoot() ? 0x40 | 0x08 | 0x02 : 0x40 | 0x04;
+		// eject inhibited, then inserted, or not ready
+		status = WindrvFs_HasRoot() ? 0x40 | 0x02 : 0x40 | 0x04;
+		if (WindrvFs_HasRoot() && !WindrvFs_IsWritable()) status |= 0x08;
 		Memory_WriteB(req + 13, status);
 		return status;
 	case 1: case 2: case 3: case 4: case 5: case 6: case 7:
@@ -287,7 +359,7 @@ static int do_ioctrl(DWORD req)
 
 static int run_command(DWORD req)
 {
-	WindrvName name;
+	WindrvName name, to;
 	BYTE cmd = Memory_ReadB(req + 2) & 0x7f;	// bit 7: verify after writing
 
 	if (cmd == 0x40) {
@@ -297,28 +369,31 @@ static int run_command(DWORD req)
 	if (Memory_ReadB(req + 1) != 0) return WFS_FATAL_INVALIDUNIT;
 	switch (cmd) {
 	case 0x41: return get_name(req + 14, &name) ? WindrvFs_CheckDir(&name) : WFS_INVALIDPRM;
-	case 0x42:	// make directory
-	case 0x43:	// remove directory
-	case 0x44:	// rename
-	case 0x45:	// delete
-	case 0x49:	// create
-	case 0x4d:	// write
-	case 0x54:	// write sectors
-		return WindrvFs_HasRoot() ? WFS_FATAL_WRITEPROTECT : WFS_FATAL_MEDIAOFFLINE;
-	case 0x46:
-		if (Memory_ReadB(req + 13) != 0xff) return WFS_FATAL_WRITEPROTECT;
-		return get_name(req + 14, &name) ? WindrvFs_GetAttr(&name) : WFS_INVALIDPRM;
+	case 0x42: return get_name(req + 14, &name) ? WindrvFs_MakeDir(&name) : WFS_INVALIDPRM;
+	case 0x43: return get_name(req + 14, &name) ? WindrvFs_RemoveDir(&name) : WFS_INVALIDPRM;
+	case 0x44:
+		if (!get_name(req + 14, &name) || !get_name(req + 18, &to)) return WFS_INVALIDPRM;
+		return WindrvFs_Rename(&name, &to);
+	case 0x45: return get_name(req + 14, &name) ? WindrvFs_Delete(&name) : WFS_INVALIDPRM;
+	case 0x46: {
+		BYTE attr = Memory_ReadB(req + 13);
+		if (!get_name(req + 14, &name)) return WFS_INVALIDPRM;
+		return attr == 0xff ? WindrvFs_GetAttr(&name) : WindrvFs_SetAttr(&name, attr);
+	}
 	case 0x47: return do_files(req);
 	case 0x48: return do_nfiles(req);
+	case 0x49: return do_create(req);
 	case 0x4a: return do_open(req);
 	case 0x4b: return WindrvFs_Close(get_ptr(req + 22, 96));
 	case 0x4c: return do_read(req);
+	case 0x4d: return do_write(req);
 	case 0x4e: return do_seek(req);
 	case 0x4f: return do_timestamp(req);
 	case 0x50: return do_capacity(req);
 	case 0x51: return do_drive_control(req);
 	case 0x52: return do_dpb(req);
-	case 0x53: return WFS_INVALIDPRM;	// there are no sectors to read
+	case 0x53:				// there are no sectors to read or write
+	case 0x54: return WFS_INVALIDPRM;
 	case 0x55: return do_ioctrl(req);
 	case 0x56: return 0;			// flush
 	case 0x57: return WindrvFs_HasRoot() ? 0 : WFS_INVALIDFUNC;
@@ -393,4 +468,9 @@ void WINDRV_ClearFolder(void)
 int WINDRV_IsActive(void)
 {
 	return WindrvFs_HasRoot();
+}
+
+void WINDRV_SetWritable(int writable)
+{
+	WindrvFs_SetWritable(writable);
 }

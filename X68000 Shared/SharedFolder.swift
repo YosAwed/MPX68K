@@ -13,26 +13,57 @@ final class SharedFolder {
     static let shared = SharedFolder()
 
     private let bookmarkKey = "WindrvFolderBookmark"
+    private let writableKey = "WindrvFolderWritable"
     /// Access is needed for as long as the folder is shared: the core opens
     /// files in it whenever the guest asks.
     private var scopedURL: URL?
     private(set) var url: URL?
+    private(set) var isWritable = false
+    /// Whether the sandbox lets this session write to the folder. It does when
+    /// the folder was chosen in a panel, or remembered with writing allowed.
+    private(set) var hasWriteAccess = false
 
     private init() {}
 
-    /// Shares a folder and remembers it. Returns false if it cannot be opened;
-    /// the folder shared before stays in that case.
+    /// Shares a folder chosen in a panel, read-only, and remembers it. Returns
+    /// false if it cannot be opened; the folder shared before stays then.
     func share(_ folder: URL) -> Bool {
         guard activate(folder) else { return false }
+        hasWriteAccess = true
+        remember(folder)
+        return true
+    }
+
+    /// Lets the guest change the folder, or stops it. Takes effect at once and
+    /// is remembered with the folder. Allowing it needs hasWriteAccess.
+    func setWritable(_ writable: Bool) {
+        guard let url, !writable || hasWriteAccess else { return }
+        applyWritable(writable)
+        remember(url)
+    }
+
+    private func applyWritable(_ writable: Bool) {
+        WINDRV_SetWritable(writable ? 1 : 0)
+        isWritable = writable
+    }
+
+    /// The bookmark carries no more access than the guest has.
+    private func remember(_ folder: URL) {
+        var options: URL.BookmarkCreationOptions = .withSecurityScope
+        if !isWritable { options.insert(.securityScopeAllowOnlyReadAccess) }
         do {
-            let bookmark = try folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-                                                   includingResourceValuesForKeys: nil, relativeTo: nil)
+            let bookmark = try folder.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
             UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
+            UserDefaults.standard.set(isWritable, forKey: writableKey)
         } catch {
-            UserDefaults.standard.removeObject(forKey: bookmarkKey)
+            forget()
             warningLog("Shared folder will not be remembered: \(error)", category: .fileSystem)
         }
-        return true
+    }
+
+    private func forget() {
+        UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        UserDefaults.standard.removeObject(forKey: writableKey)
     }
 
     /// Shares the remembered folder again. Call before the machine boots, so
@@ -44,10 +75,15 @@ final class SharedFolder {
             let folder = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI, .withoutMounting],
                                  relativeTo: nil, bookmarkDataIsStale: &stale)
             // The bookmark is kept on failure: the volume may be back next time.
-            let ok = stale ? share(folder) : activate(folder)
-            if !ok {
+            guard activate(folder) else {
                 warningLog("Shared folder is not available: \(folder.path)", category: .fileSystem)
+                return
             }
+            if UserDefaults.standard.bool(forKey: writableKey) {
+                hasWriteAccess = true
+                applyWritable(true)
+            }
+            if stale { remember(folder) }
         } catch {
             warningLog("Shared folder could not be restored: \(error)", category: .fileSystem)
         }
@@ -58,7 +94,9 @@ final class SharedFolder {
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
         url = nil
-        UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        isWritable = false
+        hasWriteAccess = false
+        forget()
     }
 
     private func activate(_ folder: URL) -> Bool {
@@ -70,6 +108,9 @@ final class SharedFolder {
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = accessed ? folder : nil
         url = folder
+        // The core starts every folder read-only.
+        isWritable = false
+        hasWriteAccess = false
         infoLog("Shared folder: \(folder.path)", category: .fileSystem)
         return true
     }

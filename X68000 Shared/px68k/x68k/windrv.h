@@ -2,7 +2,8 @@
 //  WINDRV.H - Windrv / WindrvXM host folder device ($E9F000 / $E9F001)
 //
 //  The guest needs WindrvXM.SYS (co) in CONFIG.SYS; it hands Human68k's remote
-//  drive requests ($40-$58) to these two ports. Drives are read-only for now.
+//  drive requests ($40-$58) to these two ports. Drives are read-only
+//  unless the host allows writing.
 // ---------------------------------------------------------------------------------------
 
 #ifndef _winx68k_windrv_h
@@ -26,6 +27,8 @@ void WINDRV_Reset(void);
 int  WINDRV_SetFolder(const char* path);
 void WINDRV_ClearFolder(void);
 int  WINDRV_IsActive(void);
+// Every newly set folder starts out read-only. Takes effect at once.
+void WINDRV_SetWritable(int writable);
 
 #ifdef __cplusplus
 }

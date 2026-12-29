@@ -29,7 +29,7 @@ MPX68K provides authentic Sharp X68000 emulation with modern Swift UI frameworks
 - **SCSI Hard Disk**: External CZ-6BS1 compatible SCSI boot (ID 0) plus additional data disks on IDs 1–6 (**HDD → SCSI Devices**), with runtime bus switching; Human68k tools (`FORMAT.X`, `SWITCH.X`, `HDID.X`) detect the board
 - **SCSI-U (すかじーUくん)**: Use a physical SCSI device through the SCSI-U USB adapter
 - **FLOPPY Ukun**: Read and write real 5-inch floppy disks through TNB製作所's FLOPPY Ukun (ふろっぴU君) USB FDC unit
-- **Shared Folder**: Use a Mac folder as a read-only drive in Human68k through `WindrvXM.SYS` (Windrv compatible)
+- **Shared Folder**: Use a Mac folder as a drive in Human68k, read-only unless you allow writing, through `WindrvXM.SYS` (Windrv compatible)
 - **HDD Authoring**: Create empty SASI (`.hdf`) or SCSI (`.hds`, 100 MB / 250 MB / 500 MB / 1 GB) images directly from the app, then format with `FORMAT.X` under Human68k
 - **Disk State Management**: Auto-mount modes (Disabled / Restore Last Session / Smart Load / Manual) with save/restore and session info
 - **Open From Anywhere**: Disk images can be opened from any folder the sandbox allows (Finder double-click, drag and drop, or the open panel); iCloud images are downloaded before loading
@@ -164,7 +164,7 @@ Normal disk swaps after startup do not trigger this reset.
 - **SASI Drives → HD0–HD14 → Open… / Eject**: Mount or eject independent SASI images per slot (`slot = ID × 2 + unit`; enabled on the SASI bus only). Human68k requires raising the SASI HD count in SRAM (`$ED005A`, e.g. via `SWITCH.X`) to access HD1–HD14
 - **Create Empty HDD…**: Generate a new empty `.hdf` image on HD0 (format later with `FORMAT.X` under Human68k)
 - **Save HDD** (⇧⌘S): Flush pending writes across all mounted HDD slots back to their image files
-- **Shared Folder → Choose Folder… / Stop Sharing**: Choose the Mac folder that Human68k sees as a drive; see [Shared Folder](#shared-folder)
+- **Shared Folder → Choose Folder… / Allow Writing / Stop Sharing**: Choose the Mac folder that Human68k sees as a drive, and whether it may change it; see [Shared Folder](#shared-folder)
 - **Storage Bus Mode → SASI / SCSI / SCSI-U**: Switch the hard disk bus at runtime
 - **SCSI Devices → Open SCSI (ID 0–6)… / Eject SCSI (ID 0–6)**: Manage the external SCSI boot disk (ID 0) and additional data disks (IDs 1–6)
 - **SCSI Devices → Create Empty SCSI HDD…**: Create a blank `.hds` image (100 MB – 1 GB), mount it as SCSI ID 0 and reset. A blank image boots from floppy so you can run `FORMAT.X` on it
@@ -391,13 +391,15 @@ MPX68K keeps the SASI-mode SRAM state across resets (`"SASI SRAM restored (SWITC
 
 ### Shared Folder
 
-A Mac folder can be used as a drive in Human68k. The drive is read-only.
+A Mac folder can be used as a drive in Human68k. The drive is read-only until you allow writing.
 
 1. Put `WindrvXM.SYS` (by co, not included with MPX68K) on the boot disk and add `DEVICE = WindrvXM.SYS` to `CONFIG.SYS`.
 2. Choose the folder with **HDD → Shared Folder → Choose Folder…** and reset. The driver prints the drive letter it was given. The folder is remembered for the next launch.
 
 - Human68k names are 18 bytes plus a 3 byte extension. Longer names are cut, characters Shift-JIS does not have become `_`, and names that would then be the same get `@0`, `@1` and so on.
 - Files whose names start with `.` and symbolic links are not shown, and nothing outside the folder can be reached.
+- **HDD → Shared Folder → Allow Writing** lets Human68k create, overwrite, rename and delete files in the folder. It takes effect at once and is remembered; choosing a folder turns it off again. Deleted files do not go to the Trash.
+- When Human68k changes a file whose name it sees shortened, the Mac file keeps its long name. Programs that save by deleting or renaming the original and writing a new file leave the short name.
 - Holding CTRL while the driver loads selects its Windrv compatible mode, which works too.
 
 ### Screen Rotation (Tate Mode)
