@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -337,6 +338,56 @@ static void test_write(void)
     CHECK(del("\\", "B.TXT") == 0 && del("\\", "B.TXT") == WFS_FILENOTFND && del("\\", "????????.???") < 0, "delete: one file, no wildcards");
 }
 
+static void test_alias_stability(void)
+{
+    WindrvEntry e;
+    WindrvName n;
+    int i, r = 0;
+    char file[64];
+
+    md("\\", "ALIAS");
+    put("windrv_share/ALIAS/same_long_name_number_1.txt", "1");
+    put("windrv_share/ALIAS/same_long_name_number_2.txt", "2");
+    put("windrv_share/ALIAS/same_long_name_number_3.txt", "3");
+    search("\\ALIAS\\", "????????.???", 0x20);
+    CHECK(has("same_long_name_num.txt") && has("same_long_name_n@0.txt") && has("same_long_name_n@1.txt"), "alias: three files");
+    CHECK(del("\\ALIAS\\", "same_long_name_num.txt") == 0 && del("\\ALIAS\\", "same_long_name_n@0.txt") == 0 &&
+          !exists("windrv_share/ALIAS/same_long_name_number_1.txt") && !exists("windrv_share/ALIAS/same_long_name_number_2.txt") &&
+          exists("windrv_share/ALIAS/same_long_name_number_3.txt"), "alias: a deletion does not move names to other files");
+    CHECK(del("\\ALIAS\\", "same_long_name_n@0.txt") == WFS_FILENOTFND, "alias: a deleted file's name means nothing");
+    put("windrv_share/ALIAS/same_long_name_number_0.txt", "0");
+    n = name("\\ALIAS\\", "same_long_name_n@1.txt");
+    CHECK(WindrvFs_Open(9, &n, 0, &e) == 0 && WindrvFs_Read(9, 0, (uint8_t *)file, 1) == 1 && file[0] == '3', "alias: nor does a file added on the host");
+    WindrvFs_Close(9);
+    CHECK(search("\\ALIAS\\", "????????.???", 0x20) == 2 && has("same_long_name_n@2.txt"), "alias: the new file gets an unused name");
+    create("\\ALIAS\\", "same_long_name_num.txt", 0x20, 0, "x");
+    CHECK(host_is("windrv_share/ALIAS/same_long_name_num.txt", "x") && host_is("windrv_share/ALIAS/same_long_name_number_3.txt", "3"),
+          "alias: a freed name can be created anew");
+    for (i = 0; i < 1400 && r == 0; i++) {      /* more than there are suffixes */
+        snprintf(file, sizeof(file), "windrv_share/ALIAS/another_long_name_%d.dat", i);
+        put(file, "x");
+        r = search("\\ALIAS\\", "????????.DAT", 0x20) == 1 ? 0 : -1;
+        unlink(at(file));
+    }
+    CHECK(r == 0, "alias: names are reused when they run out");
+    WindrvFs_Reset();
+    CHECK(search("\\ALIAS\\", "????????.???", 0x20) == 3 && has("same_long_name_n@0.txt"), "alias: a reset starts over");
+}
+
+static void test_big_file(void)
+{
+    WindrvName n = name("\\", "HUGE.BIN");
+    WindrvEntry e;
+    uint8_t buf[8];
+
+    put("windrv_share/HUGE.BIN", "x");
+    if (truncate(at("windrv_share/HUGE.BIN"), 0x80000010LL) != 0) return;     /* sparse */
+    CHECK(WindrvFs_Open(9, &n, 0, &e) == 0 && e.size == 0x7fffffff && WindrvFs_Read(9, 0x7ffffffd, buf, 8) == 2 &&
+          WindrvFs_Read(9, 0x7fffffff, buf, 8) == 0, "file: ends where its reported size does");
+    WindrvFs_Close(9);
+    unlink(at("windrv_share/HUGE.BIN"));
+}
+
 static void test_write_confinement(void)
 {
     static const char *const bad[] = { "../X", "..", ".", ".hid", "a/b", "a:b", "a b", "-x", "a*b", "a\x01", "\x81", "\x85\x40x" };
@@ -359,10 +410,18 @@ static void test_write_confinement(void)
     CHECK(WindrvFs_SetRoot(at("windrv_share")) && !WindrvFs_IsWritable(), "a folder shared anew is read-only");
 }
 
+/* Not through a shell: TMPDIR may contain anything. */
+static void remove_tree(char *dir)
+{
+    char *const argv[] = { "rm", "-rf", dir, NULL };
+    int status = -1;
+    pid_t pid = fork();
+    if (pid == 0) { execvp("rm", argv); _exit(127); }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0) printf("could not remove %s\n", dir);
+}
+
 int main(void)
 {
-    char cmd[600];
-
     snprintf(g_base, sizeof(g_base), "%s/windrvtestXXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
     if (!mkdtemp(g_base)) { perror("mkdtemp"); return 1; }
     mkdir(at("windrv_share"), 0755);
@@ -388,12 +447,13 @@ int main(void)
     test_confinement();
     test_protected();
     test_write();
+    test_alias_stability();
+    test_big_file();
     test_write_confinement();
     WindrvFs_ClearRoot();
     CHECK(!WindrvFs_HasRoot() && WindrvFs_Size(0x1000) == WFS_NOTOPENED, "stop sharing");
 
-    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", g_base);
-    if (system(cmd) != 0) printf("could not remove %s\n", g_base);
+    remove_tree(g_base);
     printf("%s\n", failures ? "FAILED" : "ALL PASS");
     return failures != 0;
 }

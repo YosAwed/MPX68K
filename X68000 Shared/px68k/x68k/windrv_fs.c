@@ -50,6 +50,18 @@ typedef struct {
 	int count;
 } HostList;
 
+// Names given to entries whose own name could not be used, by directory. They
+// stay with the entry: were they worked out anew each time, deleting one file
+// would hand its neighbour's name to the next, and a guest working through a
+// list of names would hit the wrong files.
+typedef struct Aliases {
+	struct Aliases* next;
+	dev_t dev;
+	ino_t ino;
+	HostName* v;		// sorted by host name; includes entries now gone
+	int count;
+} Aliases;
+
 typedef struct {
 	uint32_t id;		// 0: free
 	WindrvEntry* v;
@@ -67,6 +79,7 @@ static char s_label[256];
 static Search s_search[SEARCH_MAX];
 static uint32_t s_nextSearch = 1;
 static OpenFile s_file[FILE_MAX];
+static Aliases* s_aliases;
 
 // -----------------------------------------------------------------------
 //   Names
@@ -285,9 +298,9 @@ static int by_host(const void* a, const void* b)
 	return strcmp(((const HostName*)a)->host, ((const HostName*)b)->host);
 }
 
-// Set of names taken in one directory: open addressing, entries are index + 1
+// Set of names taken in one directory (open addressing)
 typedef struct {
-	int* slot;
+	const uint8_t** slot;
 	uint32_t mask;
 } NameSet;
 
@@ -303,48 +316,154 @@ static uint32_t name_hash(const uint8_t* name)
 	return h;
 }
 
-// Takes v[index].human. Returns 0 if another entry has it.
-static int name_take(NameSet* set, const HostName* v, int index)
+// Takes a name, which must stay where it is. Returns 0 if it is taken already.
+static int name_take(NameSet* set, const uint8_t* name)
 {
-	uint32_t h = name_hash(v[index].human) & set->mask;
+	uint32_t h = name_hash(name) & set->mask;
 
 	while (set->slot[h]) {
-		if (same_name(v[set->slot[h] - 1].human, v[index].human)) return 0;
+		if (same_name(set->slot[h], name)) return 0;
 		h = (h + 1) & set->mask;
 	}
-	set->slot[h] = index + 1;
+	set->slot[h] = name;
+	return 1;
+}
+
+static void aliases_clear(void)
+{
+	while (s_aliases) {
+		Aliases* a = s_aliases;
+		HostList list = { a->v, a->count };
+		s_aliases = a->next;
+		list_free(&list);
+		free(a);
+	}
+}
+
+static Aliases* aliases_find(const struct stat* st)
+{
+	Aliases* a;
+	for (a = s_aliases; a; a = a->next) {
+		if (a->dev == st->st_dev && a->ino == st->st_ino) return a;
+	}
+	return NULL;
+}
+
+static HostName* host_find(HostName* v, int count, const char* host)
+{
+	HostName key;
+	key.host = (char*)host;
+	return count ? bsearch(&key, v, (size_t)count, sizeof(*v), by_host) : NULL;
+}
+
+// Forgets entries that are gone. Returns whether there were any.
+static int aliases_prune(Aliases* a, const HostList* list)
+{
+	int i, kept = 0, had = a->count;
+
+	for (i = 0; i < had; i++) {
+		if (host_find(list->v, list->count, a->v[i].host)) a->v[kept++] = a->v[i];
+		else free(a->v[i].host);
+	}
+	a->count = kept;
+	return kept < had;
+}
+
+// Remembers the names of the entries marked in alias[], next to those of
+// entries that are gone.
+static int aliases_store(const struct stat* st, const HostList* list, const uint8_t* alias)
+{
+	Aliases* a = aliases_find(st);
+	HostList all = { NULL, 0 };
+	int i, changed = 0;
+
+	for (i = 0; i < list->count; i++) {
+		HostName* old;
+		if (!alias[i]) continue;
+		old = a ? host_find(a->v, a->count, list->v[i].host) : NULL;
+		if (!old) changed = 1;
+		else if (strcmp((char*)old->human, (char*)list->v[i].human)) changed = 1;
+	}
+	if (!changed) return 1;
+	if (!a) {
+		a = calloc(1, sizeof(*a));
+		if (!a) return 0;
+		a->dev = st->st_dev;
+		a->ino = st->st_ino;
+		a->next = s_aliases;
+		s_aliases = a;
+	}
+	all.v = malloc((size_t)(a->count + list->count) * sizeof(*all.v));
+	if (!all.v) return 0;
+	for (i = 0; i < list->count; i++) {
+		if (!alias[i]) continue;
+		all.v[all.count] = list->v[i];
+		all.v[all.count].host = strdup(list->v[i].host);
+		if (!all.v[all.count].host) {
+			list_free(&all);
+			return 0;
+		}
+		all.count++;
+	}
+	for (i = 0; i < a->count; i++) {
+		if (host_find(list->v, list->count, a->v[i].host)) free(a->v[i].host);
+		else all.v[all.count++] = a->v[i];
+	}
+	free(a->v);
+	qsort(all.v, (size_t)all.count, sizeof(*all.v), by_host);
+	a->v = all.v;
+	a->count = all.count;
 	return 1;
 }
 
 // Gives every entry a name of its own. Names that needed no change go first,
-// so a shortened name never takes the place of a real one; the list is sorted,
-// so the outcome depends on the directory's contents alone.
-static int assign_names(HostList* list)
+// so a shortened name never takes the place of a real one, then names given
+// before. Names of entries that are gone are not given to others.
+static int assign_names(HostList* list, const struct stat* dir)
 {
+	Aliases* known = aliases_find(dir);
 	NameSet set;
-	uint8_t* done;
+	uint8_t *done, *alias;
 	uint32_t size = 16;
-	int i, k, kept = 0;
+	int i, k, ok, kept = 0;
 
-	while (size < (uint32_t)list->count * 2) size *= 2;
-	set.slot = calloc(size, sizeof(int));
+	while (size < ((uint32_t)list->count + (uint32_t)(known ? known->count : 0)) * 2) size *= 2;
+	set.slot = calloc(size, sizeof(*set.slot));
 	set.mask = size - 1;
 	done = calloc((size_t)list->count + 1, 1);
-	if (!set.slot || !done) {
+	alias = calloc((size_t)list->count + 1, 1);
+	if (!set.slot || !done || !alias) {
 		free(set.slot);
 		free(done);
+		free(alias);
 		return 0;
 	}
 	for (i = 0; i < list->count; i++) {
 		if (WindrvFs_ConvertName(list->v[i].host, -1, list->v[i].human) == 1)
-			done[i] = (uint8_t)name_take(&set, list->v, i);
+			done[i] = (uint8_t)name_take(&set, list->v[i].human);
 	}
+	for (i = 0; known && i < list->count; i++) {
+		HostName* old = done[i] ? NULL : host_find(known->v, known->count, list->v[i].host);
+		if (!old) continue;
+		memcpy(list->v[i].human, old->human, sizeof(old->human));
+		done[i] = alias[i] = (uint8_t)name_take(&set, list->v[i].human);
+	}
+	for (i = 0; known && i < known->count; i++) name_take(&set, known->v[i].human);
 	for (i = 0; i < list->count; i++) {
 		for (k = -1; !done[i] && k < SUFFIX_MAX; k++) {
 			if (WindrvFs_ConvertName(list->v[i].host, k, list->v[i].human) < 0) break;
-			done[i] = (uint8_t)name_take(&set, list->v, i);
+			done[i] = alias[i] = (uint8_t)name_take(&set, list->v[i].human);
 		}
 	}
+	for (i = 0; i < list->count && done[i]; i++) {}
+	if (i < list->count && known && aliases_prune(known, list)) {
+		// Out of suffixes: only now are names of entries that are gone reused.
+		free(set.slot);
+		free(done);
+		free(alias);
+		return assign_names(list, dir);
+	}
+	ok = aliases_store(dir, list, alias);
 	for (i = 0; i < list->count; i++) {
 		if (done[i]) list->v[kept++] = list->v[i];
 		else free(list->v[i].host);
@@ -352,7 +471,8 @@ static int assign_names(HostList* list)
 	list->count = kept;
 	free(set.slot);
 	free(done);
-	return 1;
+	free(alias);
+	return ok;
 }
 
 // Lists the files and directories in an open directory.
@@ -362,6 +482,7 @@ static int list_dir(int dirfd, HostList* list)
 	int fd = openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	DIR* d;
 	struct dirent* e;
+	struct stat dirst;
 
 	list->v = NULL;
 	list->count = 0;
@@ -402,7 +523,7 @@ static int list_dir(int dirfd, HostList* list)
 	closedir(d);
 	if (ok && list->count) {
 		qsort(list->v, (size_t)list->count, sizeof(*list->v), by_host);
-		ok = assign_names(list);
+		ok = fstat(dirfd, &dirst) == 0 && assign_names(list, &dirst);
 	}
 	if (!ok) list_free(list);
 	return ok;
@@ -596,6 +717,7 @@ void WindrvFs_Reset(void)
 		if (s_file[i].key) close(s_file[i].fd);
 		s_file[i].key = 0;
 	}
+	aliases_clear();
 }
 
 int WindrvFs_SetRoot(const char* path)
@@ -814,7 +936,8 @@ int WindrvFs_Open(uint32_t key, const WindrvName* name, int forWriting, WindrvEn
 	WindrvFs_Close(key);
 	fd = open_entry(name, forWriting ? O_RDWR : O_RDONLY, out);
 	if (fd < 0) return fd;
-	if (out->attr & WFS_ATTR_DIRECTORY) {
+	// An ACL can allow writing to a file whose mode says read-only.
+	if ((out->attr & WFS_ATTR_DIRECTORY) || (forWriting && (out->attr & WFS_ATTR_READONLY))) {
 		close(fd);
 		return WFS_CANTACCESS;
 	}
@@ -844,6 +967,9 @@ int WindrvFs_Read(uint32_t key, uint32_t pos, uint8_t* buf, uint32_t size)
 	ssize_t n;
 
 	if (!f) return WFS_NOTOPENED;
+	// The guest is told of no more than this, see fill_entry.
+	if (pos >= 0x7fffffff) return 0;
+	if (size > 0x7fffffff - pos) size = 0x7fffffff - pos;
 	do {
 		n = pread(f->fd, buf, size, (off_t)pos);
 	} while (n < 0 && errno == EINTR);
@@ -1012,15 +1138,18 @@ int WindrvFs_Create(uint32_t key, const WindrvName* name, uint8_t attr, int over
 		// O_EXCL: something hidden from the guest may have the name
 		fd = openat(t.dir, host, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
 	}
-	r = fd < 0 ? add_error(WFS_CANTACCESS) : 0;
+	if (fd < 0) {
+		r = add_error(WFS_CANTACCESS);
+	// The attribute comes first: if it fails, nothing has been emptied.
+	} else if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	           ((attr & WFS_ATTR_READONLY) && fchmod(fd, st.st_mode & 0555) != 0) ||
+	           (st.st_size && ftruncate(fd, 0) != 0) || fstat(fd, &st) != 0) {
+		close(fd);
+		if (t.index < 0) unlinkat(t.dir, host, 0);
+		r = WFS_CANTACCESS;
+	}
 	target_free(&t);
 	if (r) return r;
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_size && ftruncate(fd, 0) != 0)) {
-		close(fd);
-		return WFS_CANTACCESS;
-	}
-	if (attr & WFS_ATTR_READONLY) fchmod(fd, st.st_mode & 0555);
-	fstat(fd, &st);
 	fill_entry(&st, human, out);
 	f->key = key;
 	f->fd = fd;
@@ -1161,10 +1290,25 @@ int WindrvFs_Delete(const WindrvName* name)
 	return r;
 }
 
+// Renames without replacing anything, even something that appears meanwhile.
+static int rename_exclusive(int fromDir, const char* from, int toDir, const char* to)
+{
+#if defined(__APPLE__)
+	if (renameatx_np(fromDir, from, toDir, to, RENAME_EXCL) == 0) return 0;
+	if (errno != ENOTSUP) return -1;
+#elif defined(RENAME_NOREPLACE)
+	if (renameat2(fromDir, from, toDir, to, RENAME_NOREPLACE) == 0) return 0;
+	if (errno != EINVAL && errno != ENOSYS) return -1;
+#endif
+	// Not every file system can do that. The caller has looked just before.
+	return renameat(fromDir, from, toDir, to);
+}
+
 int WindrvFs_Rename(const WindrvName* from, const WindrvName* to)
 {
 	Target a, b;
 	struct stat st;
+	int exists;
 	char host[HOST_NAME_SIZE];
 	int r = check_writable();
 
@@ -1183,13 +1327,16 @@ int WindrvFs_Rename(const WindrvName* from, const WindrvName* to)
 		r = WFS_INVALIDPATH;
 	} else if (b.index >= 0 && (b.st.st_dev != a.st.st_dev || b.st.st_ino != a.st.st_ino)) {
 		r = WFS_CANTRENAME;
-	// The name may belong to something hidden, or, when only the case
-	// changes, to the entry itself.
-	} else if (fstatat(b.dir, host, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
-	           (st.st_dev != a.st.st_dev || st.st_ino != a.st.st_ino)) {
-		r = WFS_CANTRENAME;
-	} else if (renameat(a.dir, a.list.v[a.index].host, b.dir, host) != 0) {
-		r = add_error(WFS_CANTRENAME);
+	} else {
+		// The name may belong to something hidden, or, when only the case
+		// changes, to the entry itself.
+		const char* old = a.list.v[a.index].host;
+		exists = fstatat(b.dir, host, &st, AT_SYMLINK_NOFOLLOW) == 0;
+		if (exists && (st.st_dev != a.st.st_dev || st.st_ino != a.st.st_ino))
+			r = WFS_CANTRENAME;
+		else if ((exists ? renameat(a.dir, old, b.dir, host)
+		                 : rename_exclusive(a.dir, old, b.dir, host)) != 0)
+			r = add_error(WFS_CANTRENAME);
 	}
 	target_free(&a);
 	target_free(&b);

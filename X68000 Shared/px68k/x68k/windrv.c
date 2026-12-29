@@ -16,6 +16,7 @@
 #include "x68kmemory.h"
 #include "../m68000/m68000.h"
 
+#include <pthread.h>
 #include <string.h>
 
 #define HANDLE_DONE 1
@@ -187,7 +188,7 @@ static int do_read(DWORD req)
 		DWORD want = left < sizeof(buf) ? left : (DWORD)sizeof(buf);
 		int i, n = WindrvFs_Read(fcb, pos, buf, want);
 
-		if (n < 0) return n;
+		if (n < 0) return total ? (int)total : n;	// the position has moved
 		if (n == 0) break;
 		// The size asked for may exceed the file, and the buffer with it.
 		if (dst >= BUFFER_END || (DWORD)n > BUFFER_END - dst) return WFS_INVALIDPRM;
@@ -430,47 +431,73 @@ static WORD execute(void)
 
 // ---- Ports ----
 
+// Guest code usually runs on the main thread, where the menu is, but the
+// monitor socket steps the CPU on a thread of its own (TRACE, STEPTO).
+static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
+#define LOCK()   pthread_mutex_lock(&s_lock)
+#define UNLOCK() pthread_mutex_unlock(&s_lock)
+
 BYTE FASTCALL WINDRV_Read(DWORD adr)
 {
 	if (adr == WINDRV_PORT0) {
 		// 'Y': WindrvXM (and Windrv) available, 'X': there but switched off
-		return WindrvFs_HasRoot() ? 'Y' : 'X';
+		return WINDRV_IsActive() ? 'Y' : 'X';
 	}
 	return m68000_get_reg(M68K_D0) == HANDLE_DONE ? 1 : 0xff;
 }
 
 void FASTCALL WINDRV_Write(DWORD adr, BYTE data)
 {
+	WORD error;
+
+	if (adr != WINDRV_PORT0 && data != 0x00) return;	// $FF releases the handle: nothing is held
+	LOCK();
+	error = execute();
+	UNLOCK();
 	if (adr == WINDRV_PORT0) {
-		m68000_set_reg(M68K_D0, execute());
-	} else if (data == 0x00) {
-		execute();
+		m68000_set_reg(M68K_D0, error);
+	} else {
 		m68000_set_reg(M68K_D0, HANDLE_DONE);
 	}
-	// $FF releases the handle: nothing is held
 }
 
 void WINDRV_Reset(void)
 {
+	LOCK();
 	WindrvFs_Reset();
+	UNLOCK();
 }
 
 int WINDRV_SetFolder(const char* path)
 {
-	return WindrvFs_SetRoot(path);
+	int r;
+
+	LOCK();
+	r = WindrvFs_SetRoot(path);
+	UNLOCK();
+	return r;
 }
 
 void WINDRV_ClearFolder(void)
 {
+	LOCK();
 	WindrvFs_ClearRoot();
+	UNLOCK();
 }
 
 int WINDRV_IsActive(void)
 {
-	return WindrvFs_HasRoot();
+	int r;
+
+	LOCK();
+	r = WindrvFs_HasRoot();
+	UNLOCK();
+	return r;
 }
 
 void WINDRV_SetWritable(int writable)
 {
+	LOCK();
 	WindrvFs_SetWritable(writable);
+	UNLOCK();
 }

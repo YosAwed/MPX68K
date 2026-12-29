@@ -3,10 +3,12 @@
  * core. The guest code is the port sequence of WindrvXM.SYS 0.27: the same
  * instructions, so a core or memory map that treats them differently shows.
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "common.h"
@@ -365,9 +367,19 @@ static void test_ports(void)
     CHECK(scsi_reads == 3 && scsi_writes == 2, "DMA does not start requests");
 }
 
+/* Not through a shell: TMPDIR may contain anything. */
+static void remove_tree(char *dir)
+{
+    char *const argv[] = { "rm", "-rf", dir, NULL };
+    int status = -1;
+    pid_t pid = fork();
+    if (pid == 0) { execvp("rm", argv); _exit(127); }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0) printf("could not remove %s\n", dir);
+}
+
 int main(void)
 {
-    char dir[512], path[600], cmd[600];
+    char dir[512], path[600];
     FILE *f;
     u32 i;
 
@@ -399,8 +411,7 @@ int main(void)
     test_ports();
 
     free(MEM);
-    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
-    if (system(cmd) != 0) printf("could not remove %s\n", dir);
+    remove_tree(dir);
     printf("%s\n", failures ? "FAILED" : "ALL PASS");
     return failures != 0;
 }

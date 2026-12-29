@@ -22,8 +22,8 @@ BYTE FASTCALL WINDRV_Read(DWORD adr);
 void FASTCALL WINDRV_Write(DWORD adr, BYTE data);
 void WINDRV_Reset(void);
 
-// Host side. Call from the thread that runs the emulation. The guest sees a
-// newly shared folder's drive after the next reset.
+// Host side. These wait for a request in progress. The guest sees a newly
+// shared folder's drive after the next reset.
 int  WINDRV_SetFolder(const char* path);
 void WINDRV_ClearFolder(void);
 int  WINDRV_IsActive(void);

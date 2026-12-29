@@ -3082,10 +3082,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
                 showSimpleAlert(title: "Shared Folder", message: "A different folder was selected. \"\(folder.lastPathComponent)\" stays read-only.")
                 return
             }
-            guard shared.share(chosen) else {
-                showSimpleAlert(title: "Shared Folder", message: "\"\(folder.lastPathComponent)\" could not be opened.")
-                return
-            }
+            shared.gainWriteAccess(chosen)
         }
         shared.setWritable(true)
     }

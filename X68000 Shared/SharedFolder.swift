@@ -7,8 +7,8 @@
 
 import Foundation
 
-/// Main thread only: the emulation runs there, and it must not be inside a
-/// guest request while the folder changes.
+/// Main thread only. The core itself waits for a guest request in progress
+/// before the folder changes, so access is given up only after that.
 final class SharedFolder {
     static let shared = SharedFolder()
 
@@ -32,6 +32,18 @@ final class SharedFolder {
         hasWriteAccess = true
         remember(folder)
         return true
+    }
+
+    /// Takes over write access from a panel in which the user chose the shared
+    /// folder again. The share itself goes on: files the guest has open stay open.
+    func gainWriteAccess(_ folder: URL) {
+        guard url != nil else { return }
+        if folder.startAccessingSecurityScopedResource() {
+            scopedURL?.stopAccessingSecurityScopedResource()
+            scopedURL = folder
+        }
+        url = folder
+        hasWriteAccess = true
     }
 
     /// Lets the guest change the folder, or stops it. Takes effect at once and
