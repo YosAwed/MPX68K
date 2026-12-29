@@ -34,6 +34,7 @@ extern "C" {
 #include "fdd.h"
 #include "dmac.h"
 #include "fuk.h"
+#include "windrv.h"
 #include "irqh.h"
 #include "ioc.h"
 #include "rtc.h"
@@ -643,7 +644,7 @@ WinX68k_Reset(void)
     Pal_Init();
     IRQH_Init();
     MIDI_Init();
-    //WinDrv_Init();
+    WINDRV_Reset();
 #if defined(HAVE_C68K) || defined(HAVE_MUSASHI)
 	// IPL-ROM-first SCSI boot: IPL ROMに通常起動させ、SASIデバイススキャン時に
 	// SCSIブートセクタを注入する。

@@ -25,6 +25,7 @@
 #include "sram.h"
 #include "sysport.h"
 #include "tvram.h"
+#include "windrv.h"
 
 #include "fmg_wrap.h"
 #include <stdarg.h>
@@ -74,6 +75,7 @@ static void wm_scsi_dummy(DWORD addr, BYTE val);
 static void wm_midi(DWORD addr, BYTE val);
 static void wm_bg(DWORD addr, BYTE val);
 static void wm_dma(DWORD addr, BYTE val);
+static void wm_e9e(DWORD addr, BYTE val);
 
 static BYTE rm_main(DWORD addr);
 static BYTE rm_font(DWORD addr);
@@ -86,6 +88,7 @@ static BYTE rm_scsi_dummy(DWORD addr);
 static BYTE rm_midi(DWORD addr);
 static BYTE rm_bg(DWORD addr);
 static BYTE rm_dma(DWORD addr);
+static BYTE rm_e9e(DWORD addr);
 
 // Nonzero while the DMAC, not the CPU, is on the bus. A device that does not
 // answer reports that to the DMAC through BusErrFlag instead of raising the
@@ -135,7 +138,7 @@ BYTE (*MemReadTable[])(DWORD) = {
 	TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read,
 	TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read, TVRAM_Read,
 	CRTC_Read, rm_e82, DMA_Read, rm_nop, MFP_Read, RTC_Read, rm_nop, SysPort_Read,
-	rm_opm, ADPCM_Read, FDC_Read, SASI_Read, SCC_Read, PIA_Read, IOC_Read, SCSI_Read,
+	rm_opm, ADPCM_Read, FDC_Read, SASI_Read, SCC_Read, PIA_Read, IOC_Read, rm_e9e,
 	SCSI_Read, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_scsi_dummy, rm_midi,
 	rm_bg, rm_bg, rm_bg, rm_bg, rm_bg, rm_bg, rm_bg, rm_bg,
 	rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr, rm_buserr,
@@ -171,7 +174,7 @@ void (*MemWriteTable[])(DWORD, BYTE) = {
 	TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write,
 	TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write, TVRAM_Write,
 	CRTC_Write, wm_e82, DMA_Write, wm_nop, MFP_Write, RTC_Write, wm_nop, SysPort_Write,
-	wm_opm, ADPCM_Write, FDC_Write, SASI_Write, SCC_Write, PIA_Write, IOC_Write, SCSI_Write,
+	wm_opm, ADPCM_Write, FDC_Write, SASI_Write, SCC_Write, PIA_Write, IOC_Write, wm_e9e,
 	SCSI_Write, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_scsi_dummy, wm_midi,
 	wm_bg, wm_bg, wm_bg, wm_bg, wm_bg, wm_bg, wm_bg, wm_bg,
 	wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr, wm_buserr,
@@ -1052,6 +1055,27 @@ rm_scsi_dummy(DWORD addr)
 	return 0xff;
 }
 
+// $E9E000-$E9FFFF. The two Windrv ports sit among the addresses scsi.c answers
+// (SPC mirror, traps from $E9F800). Only the CPU reaches them: a request is
+// passed in its registers.
+static BYTE
+rm_e9e(DWORD addr)
+{
+	if (!s_dma_access && (addr == WINDRV_PORT0 || addr == WINDRV_PORT1))
+		return WINDRV_Read(addr);
+	return SCSI_Read(addr);
+}
+
+static void
+wm_e9e(DWORD addr, BYTE val)
+{
+	if (!s_dma_access && (addr == WINDRV_PORT0 || addr == WINDRV_PORT1)) {
+		WINDRV_Write(addr, val);
+		return;
+	}
+	SCSI_Write(addr, val);
+}
+
 // MIDI board (CZ-6BM1) registers live at 0xEAF A01-0xEAF A0F.
 // Keep other addresses in this block as dummy reads to preserve SCSI probing behavior.
 //
@@ -1236,7 +1260,7 @@ Memory_SetSCSIMode(void)
 	// Route SASI I/O page (0xE96000) to SCSI emulation while SCSI mode is active.
 	MemReadTable[0x4b] = SCSI_Read;
 	MemWriteTable[0x4b] = SCSI_Write;
-	// $E9E000-$E9FFFF (0x4F) is always SCSI_Read/Write (default table).
+	// $E9E000-$E9FFFF (0x4F) is always rm_e9e/wm_e9e, which pass on to SCSI_Read/Write (default table).
 	// SASI-mode behavior handled by bus_mode check inside SCSI_Read/Write.
 	// Keep $FC0000-$FDFFFF readable from IPL image in SCSI mode.
 	// Forcing bus errors here causes repeated fc0025/fc0027 faults during
@@ -1255,7 +1279,7 @@ Memory_ClearSCSIMode(void)
 	memset(s_iocsvec_hardpin, 0, sizeof(s_iocsvec_hardpin));
 	MemReadTable[0x4b] = SASI_Read;
 	MemWriteTable[0x4b] = SASI_Write;
-	// $E9E000-$E9FFFF (0x4F) stays as SCSI_Read/Write (default table).
+	// $E9E000-$E9FFFF (0x4F) stays as rm_e9e/wm_e9e (default table).
 	// SASI-mode behavior handled by bus_mode check inside SCSI_Read/Write.
 	// Restore $FC0000-$FDFFFF data reads to IPL ROM
 	for (i = 0xe0; i < 0xf0; i++) {

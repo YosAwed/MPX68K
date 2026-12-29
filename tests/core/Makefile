@@ -13,7 +13,7 @@ CFLAGS += -Wall -g $(SAN) \
 
 # Test binaries are phony so edits to the (space-containing) core source
 # paths always trigger a rebuild; the builds are cheap.
-.PHONY: all run clean test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_fast_clear test_fast_clear_xdf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_c68k_fetch test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep singlestep
+.PHONY: all run clean test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_fast_clear test_fast_clear_xdf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_c68k_fetch test_sprite_decode test_c68k_ops test_fuk test_windrv_fs test_windrv test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep singlestep
 
 all: run
 
@@ -97,6 +97,21 @@ test_scc_rs232c:
 test_fuk:
 	$(CC) $(CFLAGS) -o $@ test_fuk.c "$(PX68K)/x68k/fuk.c"
 
+# iconv is part of glibc, but a library of its own on macOS.
+ifeq ($(shell uname -s),Darwin)
+ICONV_LIBS = -liconv
+endif
+test_windrv_fs:
+	$(CC) $(CFLAGS) -o $@ test_windrv_fs.c "$(PX68K)/x68k/windrv_fs.c" $(ICONV_LIBS)
+
+# The Windrv device behind the real memory map, driven by 68000 code that uses
+# the ports the way WindrvXM.SYS does.
+WINDRV_SRC = test_windrv.c "$(PX68K)/x68k/windrv.c" "$(PX68K)/x68k/windrv_fs.c" \
+		"$(PX68K)/x68k/mem_wrap.c" "$(PX68K)/x68k/crtc_timing.c"
+test_windrv:
+	$(CC) $(CFLAGS) -w -DC68K_NO_JUMP_TABLE -DHAVE_C68K -I "$(PX68K)/fmgen" -o $@ $(WINDRV_SRC) \
+		"$(PX68K)/m68000/c68k/c68k.c" "$(PX68K)/m68000/c68k/c68kexec.c" $(ICONV_LIBS)
+
 test_keyboard_scancode:
 	$(CC) $(CFLAGS) -o $@ test_keyboard_scancode.c "$(PX68K)/x11/keyboard.c"
 
@@ -139,7 +154,7 @@ test_c68k_singlestep:
 singlestep: test_c68k_singlestep
 	./test_c68k_singlestep "$(SST)"/*.json.gz
 
-run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_fast_clear test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_c68k_fetch test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold
+run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_fast_clear test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_c68k_fetch test_sprite_decode test_c68k_ops test_fuk test_windrv_fs test_windrv test_keyboard_scancode test_keyboard_reset_hold
 	./test_disk_d88
 	./test_crtc_timing
 	./test_mfp_hsync
@@ -164,17 +179,19 @@ run: test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_fast_clear t
 	./test_sprite_decode
 	./test_c68k_ops
 	./test_fuk
+	./test_windrv_fs
+	./test_windrv
 	./test_keyboard_scancode
 	./test_keyboard_reset_hold
 
 clean:
-	rm -f test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_fast_clear test_fast_clear_xdf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_c68k_fetch test_sprite_decode test_c68k_ops test_fuk test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep $(MUSASHI_TESTS) test_musashi_singlestep _test_image.d88
+	rm -f test_disk_d88 test_crtc_timing test_mfp_hsync test_scrbuf test_fast_clear test_fast_clear_xdf test_gvram_sp test_fdd_mount test_fdc_readid test_hdd_save test_sasi_multi test_scsi_targets test_sasi_opt1_boot test_sram_scsi test_sram_memsize test_dc_block test_adpcm test_sysport test_scc_rs232c test_c68k_buserr test_c68k_illegal test_c68k_fetch test_sprite_decode test_c68k_ops test_fuk test_windrv_fs test_windrv test_keyboard_scancode test_keyboard_reset_hold test_c68k_singlestep $(MUSASHI_TESTS) test_musashi_singlestep _test_image.d88
 
 # The core the macOS app runs, on the same fixtures as C68K. CI runs `musashi`.
 MUSASHI = $(PX68K)/m68000/musashi
 MUSASHI_SRC = "$(PX68K)/m68000/musashi_adapter.c" "$(MUSASHI)/m68kcpu.c" \
     "$(MUSASHI)/m68kops.c" "$(MUSASHI)/softfloat/softfloat.c"
-MUSASHI_TESTS = test_musashi_ops test_musashi_illegal test_musashi_buserr test_musashi_sprite
+MUSASHI_TESTS = test_musashi_ops test_musashi_illegal test_musashi_buserr test_musashi_sprite test_musashi_windrv
 .PHONY: musashi musashi-singlestep $(MUSASHI_TESTS) test_musashi_singlestep
 test_musashi_ops test_musashi_illegal test_musashi_buserr test_musashi_singlestep: test_musashi_%: test_c68k_%.c
 	$(CC) $(CFLAGS) -DHAVE_MUSASHI -O2 -o $@ $< $(MUSASHI_SRC) -lm $(MUSASHI_LIBS)
@@ -186,6 +203,10 @@ test_musashi_sprite:
 	$(CC) $(CFLAGS) -DHAVE_MUSASHI -I "$(PX68K)/fmgen" -o $@ test_sprite_decode.c \
 		"$(PX68K)/x68k/mem_wrap.c" "$(PX68K)/x68k/dmac.c" "$(PX68K)/x68k/crtc_timing.c" \
 		$(MUSASHI_SRC) -lm
+
+test_musashi_windrv:
+	$(CC) $(CFLAGS) -w -DHAVE_MUSASHI -I "$(PX68K)/fmgen" -o $@ $(WINDRV_SRC) \
+		$(MUSASHI_SRC) -lm $(ICONV_LIBS)
 
 musashi: $(MUSASHI_TESTS)
 	@set -e; for test in $^; do ./$$test; done

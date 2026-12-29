@@ -124,6 +124,9 @@ tests/core/test_musashi_ops
 tests/core/test_musashi_illegal
 tests/core/test_musashi_buserr
 tests/core/test_musashi_sprite
+tests/core/test_musashi_windrv
+tests/core/test_windrv
+tests/core/test_windrv_fs
 tests/core/test_musashi_singlestep
 tests/core/_test_image.d88
 

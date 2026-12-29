@@ -1374,6 +1374,8 @@ class GameScene: SKScene {
         }
         #endif
 
+        SharedFolder.shared.restore()
+
         fileSystem.loadSRAM()
 
         // Use new state restore system for auto-mounting

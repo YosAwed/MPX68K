@@ -982,6 +982,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         saveHDDItem.identifier = NSUserInterfaceItemIdentifier("HDD-save")
         hddMenu.addItem(saveHDDItem)
 
+        // Shared Folder submenu (Windrv)
+        hddMenu.addItem(NSMenuItem.separator())
+        let sharedFolderItem = NSMenuItem(title: "Shared Folder", action: nil, keyEquivalent: "")
+        let sharedFolderMenu = NSMenu(title: "Shared Folder")
+        sharedFolderItem.submenu = sharedFolderMenu
+        let sharedFolderStatusItem = NSMenuItem(title: "Not shared", action: #selector(sharedFolderStatus(_:)), keyEquivalent: "")
+        sharedFolderStatusItem.target = self
+        sharedFolderMenu.addItem(sharedFolderStatusItem)
+        let chooseSharedFolderItem = NSMenuItem(title: "Choose Folder...", action: #selector(chooseSharedFolder(_:)), keyEquivalent: "")
+        chooseSharedFolderItem.target = self
+        sharedFolderMenu.addItem(chooseSharedFolderItem)
+        let sharedFolderWritableItem = NSMenuItem(title: "Allow Writing", action: #selector(toggleSharedFolderWritable(_:)), keyEquivalent: "")
+        sharedFolderWritableItem.target = self
+        sharedFolderMenu.addItem(sharedFolderWritableItem)
+        let stopSharedFolderItem = NSMenuItem(title: "Stop Sharing", action: #selector(stopSharedFolder(_:)), keyEquivalent: "")
+        stopSharedFolderItem.target = self
+        sharedFolderMenu.addItem(stopSharedFolderItem)
+        hddMenu.addItem(sharedFolderItem)
+
         // Add separator before new submenus
         hddMenu.addItem(NSMenuItem.separator())
 
@@ -2996,6 +3015,82 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         }
     }
 
+    // MARK: - Shared Folder (Windrv)
+
+    /// Status line of the Shared Folder submenu; the title is set in validateMenuItem.
+    @objc func sharedFolderStatus(_ sender: Any?) {}
+
+    @objc func chooseSharedFolder(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = "Shared Folder"
+        panel.message = "Choose a folder to use as a drive in Human68k. It is read-only until you turn on Allow Writing."
+        panel.prompt = "Share"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = SharedFolder.shared.url
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        // A driver that found a folder at boot sees the new one right away.
+        let driverMayBeLoaded = SharedFolder.shared.url != nil
+        guard SharedFolder.shared.share(folder) else {
+            showSimpleAlert(title: "Shared Folder", message: "\"\(folder.lastPathComponent)\" could not be opened.")
+            return
+        }
+        if driverMayBeLoaded { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Reset to use the shared folder?"
+        alert.informativeText = "Human68k adds the drive when it starts. This needs WindrvXM.SYS in CONFIG.SYS (DEVICE = WindrvXM.SYS). Anything not saved in the X68000 is lost by a reset."
+        alert.addButton(withTitle: "Reset Now")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn {
+            gameViewController?.resetSystem(self)
+        }
+    }
+
+    @objc func toggleSharedFolderWritable(_ sender: Any?) {
+        let shared = SharedFolder.shared
+        guard let folder = shared.url else { return }
+        if shared.isWritable {
+            shared.setWritable(false)
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Allow the X68000 to change \"\(folder.lastPathComponent)\"?"
+        alert.informativeText = "Programs running in the emulator will be able to create, overwrite, rename and delete files in this folder and the folders inside it. Deleted files do not go to the Trash."
+        // Cancel first: Return must not be the way to allow this.
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Allow Writing")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        if !shared.hasWriteAccess {
+            // The folder was remembered read-only; macOS grants more only
+            // through a panel.
+            let panel = NSOpenPanel()
+            panel.title = "Shared Folder"
+            panel.message = "Select \"\(folder.lastPathComponent)\" again to give MPX68K permission to write to it."
+            panel.prompt = "Allow Writing"
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.directoryURL = folder
+            guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            guard chosen.standardizedFileURL.path == folder.standardizedFileURL.path else {
+                showSimpleAlert(title: "Shared Folder", message: "A different folder was selected. \"\(folder.lastPathComponent)\" stays read-only.")
+                return
+            }
+            shared.gainWriteAccess(chosen)
+        }
+        shared.setWritable(true)
+    }
+
+    @objc func stopSharedFolder(_ sender: Any?) {
+        SharedFolder.shared.stop()
+    }
+
     // MARK: - SCSI(ID 0) Menu Actions
     @objc func openSCSI0(_ sender: Any?) {
         // Version marker so the log file makes it obvious which build is live.
@@ -3843,6 +3938,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenu
         if menuItem.action == #selector(toggleSoftwareKeyboard(_:)) {
             menuItem.state = softwareKeyboardWindowController?.isVisible == true ? .on : .off
             return true
+        }
+        if menuItem.action == #selector(sharedFolderStatus(_:)) {
+            menuItem.title = SharedFolder.shared.url.map {
+                SharedFolder.shared.isWritable ? "\($0.lastPathComponent) (writable)" : "\($0.lastPathComponent) (read-only)"
+            } ?? "Not shared"
+            menuItem.toolTip = SharedFolder.shared.url?.path
+            return false
+        }
+        if menuItem.action == #selector(toggleSharedFolderWritable(_:)) {
+            menuItem.state = SharedFolder.shared.isWritable ? .on : .off
+            return SharedFolder.shared.url != nil
+        }
+        if menuItem.action == #selector(stopSharedFolder(_:)) {
+            return SharedFolder.shared.url != nil
         }
         if menuItem.action == #selector(floppyUkunStatus(_:)) {
             menuItem.title = FUK_IsActive() != 0 ? "Status: Connected" : "Status: Not connected"
