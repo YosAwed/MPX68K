@@ -370,8 +370,23 @@ static void test_alias_stability(void)
         unlink(at(file));
     }
     CHECK(r == 0, "alias: names are reused when they run out");
+
+    /* A host file really called what another file is shown as */
     WindrvFs_Reset();
-    CHECK(search("\\ALIAS\\", "????????.???", 0x20) == 3 && has("same_long_name_n@0.txt"), "alias: a reset starts over");
+    put("windrv_share/ALIAS/same_long_name_num.txt", "real");
+    search("\\ALIAS\\", "????????.???", 0x20);
+    CHECK(has("same_long_name_num.txt") && has("same_long_name_n@0.txt") && has("same_long_name_n@1.txt"), "alias: a real name goes before a shortened one");
+    put("windrv_share/ALIAS/same_long_name_n@0.txt", "late");
+    CHECK(search("\\ALIAS\\", "????????.???", 0x20) == 4, "alias: all are shown");
+    CHECK(del("\\ALIAS\\", "same_long_name_n@0.txt") == 0 && host_is("windrv_share/ALIAS/same_long_name_n@0.txt", "late") &&
+          !exists("windrv_share/ALIAS/same_long_name_number_0.txt"), "alias: a real name added later does not take one in use");
+    /* A freed name taken by a real file is not claimed back */
+    del("\\ALIAS\\", "same_long_name_n@1.txt");
+    create("\\ALIAS\\", "same_long_name_n@1.txt", 0x20, 0, "mine");
+    put("windrv_share/ALIAS/same_long_name_number_3.txt", "back");
+    search("\\ALIAS\\", "????????.???", 0x20);
+    CHECK(del("\\ALIAS\\", "same_long_name_n@1.txt") == 0 && !exists("windrv_share/ALIAS/same_long_name_n@1.txt") &&
+          host_is("windrv_share/ALIAS/same_long_name_number_3.txt", "back"), "alias: a file that returns leaves the name to its new owner");
 }
 
 static void test_big_file(void)

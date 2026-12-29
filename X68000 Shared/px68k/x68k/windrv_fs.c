@@ -356,6 +356,18 @@ static HostName* host_find(HostName* v, int count, const char* host)
 	return count ? bsearch(&key, v, (size_t)count, sizeof(*v), by_host) : NULL;
 }
 
+// Frees a name for something new. Only entries that are gone can still hold it.
+static void aliases_release(int dir, const uint8_t* name)
+{
+	struct stat st;
+	Aliases* a = fstat(dir, &st) == 0 ? aliases_find(&st) : NULL;
+	int i;
+
+	for (i = 0; a && i < a->count; i++) {
+		if (same_name(a->v[i].human, name)) a->v[i].human[0] = '\0';
+	}
+}
+
 // Forgets entries that are gone. Returns whether there were any.
 static int aliases_prune(Aliases* a, const HostList* list)
 {
@@ -416,9 +428,11 @@ static int aliases_store(const struct stat* st, const HostList* list, const uint
 	return 1;
 }
 
-// Gives every entry a name of its own. Names that needed no change go first,
-// so a shortened name never takes the place of a real one, then names given
-// before. Names of entries that are gone are not given to others.
+// Gives every entry a name of its own. Names given before go first: the guest
+// may still hold them, even if the host has since added a file really called
+// that. Then come names that need no change, so that a new shortened name never
+// takes the place of a real one. A shortened name is not given to another entry
+// when its own is gone, but a file really called that may have it.
 static int assign_names(HostList* list, const struct stat* dir)
 {
 	Aliases* known = aliases_find(dir);
@@ -438,17 +452,22 @@ static int assign_names(HostList* list, const struct stat* dir)
 		free(alias);
 		return 0;
 	}
-	for (i = 0; i < list->count; i++) {
-		if (WindrvFs_ConvertName(list->v[i].host, -1, list->v[i].human) == 1)
-			done[i] = (uint8_t)name_take(&set, list->v[i].human);
-	}
 	for (i = 0; known && i < list->count; i++) {
-		HostName* old = done[i] ? NULL : host_find(known->v, known->count, list->v[i].host);
-		if (!old) continue;
+		HostName* old = host_find(known->v, known->count, list->v[i].host);
+		if (!old || !old->human[0]) continue;
 		memcpy(list->v[i].human, old->human, sizeof(old->human));
 		done[i] = alias[i] = (uint8_t)name_take(&set, list->v[i].human);
 	}
-	for (i = 0; known && i < known->count; i++) name_take(&set, known->v[i].human);
+	for (i = 0; i < list->count; i++) {
+		if (!done[i] && WindrvFs_ConvertName(list->v[i].host, -1, list->v[i].human) == 1)
+			done[i] = (uint8_t)name_take(&set, list->v[i].human);
+	}
+	for (i = 0; known && i < known->count; i++) {
+		HostName* k2 = &known->v[i];
+		if (!k2->human[0] || host_find(list->v, list->count, k2->host)) continue;
+		// Lost to a real name: it must not claim it back if it returns.
+		if (!name_take(&set, k2->human)) k2->human[0] = '\0';
+	}
 	for (i = 0; i < list->count; i++) {
 		for (k = -1; !done[i] && k < SUFFIX_MAX; k++) {
 			if (WindrvFs_ConvertName(list->v[i].host, k, list->v[i].human) < 0) break;
@@ -1041,9 +1060,9 @@ static int to_host(const uint8_t* s, int len, char* out)
 
 #define HOST_NAME_SIZE (WFS_NAME_SIZE * 3 + 4)
 
-// Host name for something new. Returns 0 if there is none that would be listed
-// under the name the guest gave.
-static int new_name(const WindrvName* name, char host[HOST_NAME_SIZE])
+// Host name for something new in a directory where nothing has the name yet.
+// Returns 0 if there is none that would be listed under the name given.
+static int new_name(int dir, const WindrvName* name, char host[HOST_NAME_SIZE])
 {
 	Pattern pat;
 	uint8_t want[WFS_NAME_SIZE], back[WFS_NAME_SIZE];
@@ -1067,7 +1086,9 @@ static int new_name(const WindrvName* name, char host[HOST_NAME_SIZE])
 	n = to_host(want, n, host);
 	if (n < 0) return 0;
 	host[n] = '\0';
-	return WindrvFs_ConvertName(host, -1, back) == 1 && strcmp((char*)back, (char*)want) == 0;
+	if (WindrvFs_ConvertName(host, -1, back) != 1 || strcmp((char*)back, (char*)want) != 0) return 0;
+	aliases_release(dir, back);
+	return 1;
 }
 
 // The directory of a request, its contents, and the entry the request names
@@ -1130,7 +1151,7 @@ int WindrvFs_Create(uint32_t key, const WindrvName* name, uint8_t attr, int over
 		memcpy(human, t.list.v[t.index].human, sizeof(human));
 		fd = openat(t.dir, t.list.v[t.index].host, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 	} else {
-		if (!new_name(name, host)) {
+		if (!new_name(t.dir, name, host)) {
 			target_free(&t);
 			return WFS_INVALIDPATH;
 		}
@@ -1224,7 +1245,7 @@ int WindrvFs_MakeDir(const WindrvName* name)
 	if (!r) r = target_find(name, &t);
 	if (r) return r;
 	if (t.index >= 0) r = WFS_DIRALREADY;
-	else if (!new_name(name, host)) r = WFS_INVALIDPATH;
+	else if (!new_name(t.dir, name, host)) r = WFS_INVALIDPATH;
 	else if (mkdirat(t.dir, host, 0777) != 0)
 		r = errno == EEXIST ? WFS_DIRALREADY : add_error(WFS_CANTACCESS);
 	target_free(&t);
@@ -1247,9 +1268,13 @@ static void remove_finder_file(int dir, const char* host)
 		return;
 	}
 	while ((e = readdir(d)) != NULL) {
-		if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && strcmp(e->d_name, ".DS_Store")) only = 0;
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") &&
+		    strcmp(e->d_name, ".DS_Store") && strcmp(e->d_name, "._.DS_Store")) only = 0;
 	}
-	if (only) unlinkat(dirfd(d), ".DS_Store", 0);
+	if (only) {
+		unlinkat(dirfd(d), ".DS_Store", 0);
+		unlinkat(dirfd(d), "._.DS_Store", 0);	// its attributes, on FAT
+	}
 	closedir(d);
 }
 
@@ -1290,9 +1315,33 @@ int WindrvFs_Delete(const WindrvName* name)
 	return r;
 }
 
-// Renames without replacing anything, even something that appears meanwhile.
-static int rename_exclusive(int fromDir, const char* from, int toDir, const char* to)
+// For file systems without an exclusive rename (FAT, exFAT, some servers):
+// claims the name with an empty entry, which fails if there is one, and
+// replaces that. Nobody else can create the name in between.
+static int rename_claimed(int fromDir, const char* from, int toDir, const char* to, int isDir)
 {
+	int e;
+
+	if (isDir) {
+		if (mkdirat(toDir, to, 0777) != 0) return -1;
+	} else {
+		int fd = openat(toDir, to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+		if (fd < 0) return -1;
+		close(fd);
+	}
+	if (renameat(fromDir, from, toDir, to) == 0) return 0;
+	e = errno;
+	unlinkat(toDir, to, isDir ? AT_REMOVEDIR : 0);
+	errno = e;
+	return -1;
+}
+
+// Renames without replacing anything, even something that appears meanwhile.
+// sameEntry: only the case changes, so the new name finds the entry itself.
+static int rename_exclusive(int fromDir, const char* from, int toDir, const char* to, int isDir, int sameEntry)
+{
+	char temp[40];
+
 #if defined(__APPLE__)
 	if (renameatx_np(fromDir, from, toDir, to, RENAME_EXCL) == 0) return 0;
 	if (errno != ENOTSUP) return -1;
@@ -1300,15 +1349,20 @@ static int rename_exclusive(int fromDir, const char* from, int toDir, const char
 	if (renameat2(fromDir, from, toDir, to, RENAME_NOREPLACE) == 0) return 0;
 	if (errno != EINVAL && errno != ENOSYS) return -1;
 #endif
-	// Not every file system can do that. The caller has looked just before.
-	return renameat(fromDir, from, toDir, to);
+	if (!sameEntry) return rename_claimed(fromDir, from, toDir, to, isDir);
+	snprintf(temp, sizeof(temp), ".mpx68k-rename-%ld", (long)getpid());
+	if (rename_claimed(fromDir, from, toDir, temp, isDir) != 0) return -1;
+	if (rename_claimed(toDir, temp, toDir, to, isDir) == 0) return 0;
+	rename_claimed(toDir, temp, fromDir, from, isDir);
+	errno = EEXIST;
+	return -1;
 }
 
 int WindrvFs_Rename(const WindrvName* from, const WindrvName* to)
 {
 	Target a, b;
 	struct stat st;
-	int exists;
+	int same;
 	char host[HOST_NAME_SIZE];
 	int r = check_writable();
 
@@ -1323,19 +1377,20 @@ int WindrvFs_Rename(const WindrvName* from, const WindrvName* to)
 		r = WFS_FILENOTFND;
 	} else if (!(a.st.st_mode & S_IWUSR)) {
 		r = WFS_CANTRENAME;
-	} else if (!new_name(to, host)) {
-		r = WFS_INVALIDPATH;
 	} else if (b.index >= 0 && (b.st.st_dev != a.st.st_dev || b.st.st_ino != a.st.st_ino)) {
 		r = WFS_CANTRENAME;
+	} else if (!new_name(b.dir, to, host)) {
+		r = WFS_INVALIDPATH;
 	} else {
 		// The name may belong to something hidden, or, when only the case
 		// changes, to the entry itself.
 		const char* old = a.list.v[a.index].host;
-		exists = fstatat(b.dir, host, &st, AT_SYMLINK_NOFOLLOW) == 0;
-		if (exists && (st.st_dev != a.st.st_dev || st.st_ino != a.st.st_ino))
+		same = fstatat(b.dir, host, &st, AT_SYMLINK_NOFOLLOW) == 0;
+		if (same && (st.st_dev != a.st.st_dev || st.st_ino != a.st.st_ino))
 			r = WFS_CANTRENAME;
-		else if ((exists ? renameat(a.dir, old, b.dir, host)
-		                 : rename_exclusive(a.dir, old, b.dir, host)) != 0)
+		else if (same && b.index >= 0 && strcmp(old, host) == 0)
+			r = 0;	// it has that name
+		else if (rename_exclusive(a.dir, old, b.dir, host, S_ISDIR(a.st.st_mode), same) != 0)
 			r = add_error(WFS_CANTRENAME);
 	}
 	target_free(&a);
@@ -1357,10 +1412,14 @@ int WindrvFs_SetAttr(const WindrvName* name, uint8_t attr)
 	// Without write permission a host directory could not be added to
 	if (!(e.attr & WFS_ATTR_DIRECTORY) && ((e.attr ^ attr) & WFS_ATTR_READONLY)) {
 		if (fstat(fd, &st) != 0 ||
-		    fchmod(fd, (attr & WFS_ATTR_READONLY) ? st.st_mode & 0555 : (st.st_mode & 0777) | S_IWUSR) != 0)
+		    fchmod(fd, (attr & WFS_ATTR_READONLY) ? st.st_mode & 0555 : (st.st_mode & 0777) | S_IWUSR) != 0 ||
+		    fstat(fd, &st) != 0) {
 			r = WFS_CANTACCESS;
-		else
-			r ^= WFS_ATTR_READONLY;
+		} else {	// FAT volumes accept this and change nothing
+			WindrvEntry now;
+			fill_entry(&st, e.name, &now);
+			r = now.attr;
+		}
 	}
 	close(fd);
 	return r;
