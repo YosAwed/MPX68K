@@ -786,7 +786,10 @@ struct Synth {
                 case 0x19: controlChange(ch, 7, x); break;
                 case 0x1a: edit.velocityDepth = x; break;
                 case 0x1b: edit.velocityOffset = x; break;
-                case 0x1c: controlChange(ch, 10, x); break;
+                case 0x1c:
+                    controlChange(ch, 10, x); // Also moves an assignable controller
+                    part.state.pan = x;       // 0 is the random position
+                    break;
                 case 0x1d: edit.low = x; break;
                 case 0x1e: edit.high = x; break;
                 case 0x21: controlChange(ch, 93, x); break;
