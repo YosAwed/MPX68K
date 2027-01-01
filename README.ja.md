@@ -442,7 +442,7 @@ MPX68K は、Swift の UI フレームワークと C/C++ の低レベルなエ�
 - **CPU と音源（build 964）**: Musashi の実行処理と RAM・IPL へのアクセスを最適化し、SC-55 の発音タイミングと初代機の出力の丸め処理を調整
 - **録画（build 965）**: 固定解像度・拡大縮小時のピクセル変換を最適化し、フレーム書き込み前にライター状態を確認するよう改善
 - **共有フォルダ（build 966）**: `WindrvXM.SYS` またはその Windrv 互換モードで、Mac のフォルダを Human68k のドライブとして使用可能に。書き込みを許可するまでは読み取り専用（[共有フォルダ](#共有フォルダ)を参照）
-- **CPU タイミング（build 967）**: レジスタをソースにするロング演算（`ADD.L` / `SUB.L` / `AND.L` / `OR.L` / `ADDA.L` / `SUBA.L`）と `ADDQ.W #,An` のクロック数を、MC68000 の 8 クロックに修正
+- **CPU タイミング（build 967）**: レジスタ間のロング演算（`ADD.L` / `SUB.L` / `AND.L` / `OR.L` / `ADDA.L` / `SUBA.L`）と `ADDQ.W #,An` のクロック数を、MC68000 の 8 クロックに修正
 
 ### バージョン 4.10
 - **1MB 統合 ROM（`XEIJROM.DAT`）対応**: `IPLROM.DAT` と同じフォルダ（または ROM フォルダ単体）に `XEIJROM.DAT` がある場合に優先して読み込み、CGROM・`$FC0000-$FDFFFF` 拡張 ROM・IPLROM を展開。SASI マザーボード構成で `XEiJ IPLROM 1.6` が正常起動するよう `$FC0000-$FC1FFF` の `SCSIINROM` 自動マスクにも対応
