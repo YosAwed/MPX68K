@@ -3,8 +3,8 @@ SAN ?= -fsanitize=address,undefined
 NATIVE = ../../X68000 Shared/SC55Native
 
 # Checks without ROMs, with sanitizers. Supply ROM_DIR to include the MIDI checks.
-.PHONY: all native
-all: native
+.PHONY: all native pan
+all: native pan
 native:
 	@set -eu; dir=$$(mktemp -d); trap 'rm -f "$$dir/test" "$$dir/gs"; rmdir "$$dir"' EXIT; \
 	$(CXX) -std=c++14 -O1 $(SAN) -Wall -Wextra test_native.cpp "$(NATIVE)/"*.cpp -o "$$dir/test"; \
@@ -13,6 +13,12 @@ native:
 	    $(CXX) -std=c++14 -O2 -Wall -Wextra test_native_gs.cpp "$(NATIVE)/"*.cpp -o "$$dir/gs"; \
 	    "$$dir/gs" "$(ROM_DIR)"; \
 	fi
+
+# Pan of a part, set by CC10 and by GS, on made-up ROMs.
+pan:
+	@set -eu; dir=$$(mktemp -d); trap 'rm -f "$$dir/pan"; rmdir "$$dir"' EXIT; \
+	$(CXX) -std=c++14 -O1 $(SAN) -Wall -Wextra test_pan.cpp "$(NATIVE)/ControlROM.cpp" -o "$$dir/pan"; \
+	"$$dir/pan"
 
 # Comparisons with Nuked SC-55, which was removed from this repository. Take the
 # adapted copy from the history, outside the source tree, and name its folder:
